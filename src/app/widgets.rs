@@ -1,12 +1,12 @@
 //! 基础绘制件：浮层骨架、窗口控制图标、窗口按钮、助记符文本
 //!
-//! gpui 的 `Path` 只有填充、没有描边，1px 线条得自己算顶点，因此图标全部几何自绘：
-//! `Segoe Fluent Icons` 在 gpui 里匹配不到，字形会渲染成方框。
+//! 图标全部几何自绘：`Segoe Fluent Icons` 在 gpui 里匹配不到，字形会渲染成方框；
+//! 线条统一交给 `PathBuilder::stroke`，不需要手动展开成三角形。
 
 use gpui::{
-    AnyElement, Context, Div, HighlightStyle, Hsla, MouseButton, MouseDownEvent, Path, PathBuilder,
-    Pixels, Point, Size, Stateful, StyledText, UnderlineStyle, Window, WindowControlArea, canvas,
-    div, point, prelude::*, px,
+    AnyElement, Context, Div, HighlightStyle, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels,
+    Point, Size, Stateful, StyledText, UnderlineStyle, Window, WindowControlArea, canvas, div,
+    point, prelude::*, px,
 };
 
 use super::theme::{ICON_SIZE, Palette, RADIUS_PANEL, WINDOW_BUTTON_WIDTH};
@@ -103,59 +103,19 @@ pub enum Icon {
     Close,
 }
 
-/// 把一条线段展开成有宽度的矩形，作为两个三角形推进 `Path`
-fn push_stroke(path: &mut Path<Pixels>, from: Point<Pixels>, to: Point<Pixels>, width: f32) {
-    let fx: f32 = from.x.into();
-    let fy: f32 = from.y.into();
-    let tx: f32 = to.x.into();
-    let ty: f32 = to.y.into();
-    let dx = tx - fx;
-    let dy = ty - fy;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < f32::EPSILON {
-        return;
-    }
-
-    let half = width / 2.0;
-    let nx = -dy / len * half;
-    let ny = dx / len * half;
-
-    let a = point(px(fx + nx), px(fy + ny));
-    let b = point(px(tx + nx), px(ty + ny));
-    let c = point(px(tx - nx), px(ty - ny));
-    let d = point(px(fx - nx), px(fy - ny));
-    let st = (point(0.0f32, 0.0), point(1.0, 0.0), point(1.0, 1.0));
-    path.push_triangle((a, b, c), st);
-    path.push_triangle((a, c, d), st);
+/// 一条 1px 描边
+fn stroke_line(builder: &mut PathBuilder, from: Point<Pixels>, to: Point<Pixels>) {
+    builder.move_to(from);
+    builder.line_to(to);
 }
 
-/// 描边矩形（四条边分别展开）
-fn push_stroke_rect(path: &mut Path<Pixels>, left: f32, top: f32, right: f32, bottom: f32) {
-    let width = 1.0;
-    push_stroke(
-        path,
-        point(px(left), px(top)),
-        point(px(right), px(top)),
-        width,
-    );
-    push_stroke(
-        path,
-        point(px(right), px(top)),
-        point(px(right), px(bottom)),
-        width,
-    );
-    push_stroke(
-        path,
-        point(px(right), px(bottom)),
-        point(px(left), px(bottom)),
-        width,
-    );
-    push_stroke(
-        path,
-        point(px(left), px(bottom)),
-        point(px(left), px(top)),
-        width,
-    );
+/// 1px 描边矩形
+fn stroke_rect(builder: &mut PathBuilder, left: f32, top: f32, right: f32, bottom: f32) {
+    builder.move_to(point(px(left), px(top)));
+    builder.line_to(point(px(right), px(top)));
+    builder.line_to(point(px(right), px(bottom)));
+    builder.line_to(point(px(left), px(bottom)));
+    builder.close();
 }
 
 /// 在给定中心绘制图标
@@ -164,51 +124,48 @@ fn push_stroke_rect(path: &mut Path<Pixels>, left: f32, top: f32, right: f32, bo
 fn paint_icon(window: &mut Window, center: Point<Pixels>, icon: Icon, color: Hsla) {
     let cx: f32 = f32::from(center.x).round();
     let cy: f32 = f32::from(center.y).round();
-    let mut path = Path::new(point(px(cx), px(cy)));
+    let mut builder = PathBuilder::stroke(px(1.0));
 
     match icon {
-        Icon::Minimize => push_stroke(
-            &mut path,
+        Icon::Minimize => stroke_line(
+            &mut builder,
             point(px(cx - 5.0), px(cy)),
             point(px(cx + 5.0), px(cy)),
-            1.0,
         ),
         // 描边中心在 4.5 时，外沿正好落在 ±5，整体 10×10
-        Icon::Maximize => push_stroke_rect(&mut path, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5),
+        Icon::Maximize => stroke_rect(&mut builder, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5),
         Icon::Restore => {
             // 前面那个窗口：左下方完整框
-            push_stroke_rect(&mut path, cx - 4.5, cy - 2.0, cx + 2.5, cy + 5.0);
+            stroke_rect(&mut builder, cx - 4.5, cy - 2.0, cx + 2.5, cy + 5.0);
             // 后面那个窗口：只露上边与右边
-            push_stroke(
-                &mut path,
+            stroke_line(
+                &mut builder,
                 point(px(cx - 2.0), px(cy - 4.5)),
                 point(px(cx + 4.5), px(cy - 4.5)),
-                1.0,
             );
-            push_stroke(
-                &mut path,
+            stroke_line(
+                &mut builder,
                 point(px(cx + 4.5), px(cy - 4.5)),
                 point(px(cx + 4.5), px(cy + 2.0)),
-                1.0,
             );
         }
         Icon::Close => {
-            push_stroke(
-                &mut path,
+            stroke_line(
+                &mut builder,
                 point(px(cx - 4.5), px(cy - 4.5)),
                 point(px(cx + 4.5), px(cy + 4.5)),
-                1.0,
             );
-            push_stroke(
-                &mut path,
+            stroke_line(
+                &mut builder,
                 point(px(cx - 4.5), px(cy + 4.5)),
                 point(px(cx + 4.5), px(cy - 4.5)),
-                1.0,
             );
         }
     }
 
-    window.paint_path(path, color);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
 }
 
 /// 图标元素：统一尺寸与线宽，避免三个按钮看起来不是一套

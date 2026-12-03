@@ -82,7 +82,7 @@ Download the latest release from the [Releases page](https://github.com/wsyqn6/f
 
 ### 🏗️ Tech Stack
 
-- **GUI**: gpui-unofficial 1.28.1 with Windows DirectComposition
+- **GUI**: gpui-unofficial 1.30.2 with Windows DirectComposition
 - **Decode**: WIC DCT scaling + image 0.25 fallback
 - **EXIF**: kamadak-exif
 - **Thumbnails**: Windows shell image factory
@@ -191,7 +191,7 @@ cargo build --release
 
 ### 🏗️ 技术栈
 
-- **GUI**：gpui-unofficial 1.28.1 + Windows DirectComposition
+- **GUI**：gpui-unofficial 1.30.2 + Windows DirectComposition
 - **解码**：WIC DCT 缩放 + image 0.25 兜底
 - **EXIF**：kamadak-exif
 - **缩略图**：Windows shell 缩略图缓存
