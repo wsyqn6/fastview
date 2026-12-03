@@ -45,8 +45,8 @@ fn size_diff(a: Size<Pixels>, b: Size<Pixels>) -> Pixels {
     px(dx.abs().max(dy.abs()))
 }
 
-/// 统一的后台解码入口：已有 meta 时跳过 probe，预览按需选档
-pub(super) async fn decode_task(
+/// 统一的后台解码：已有 meta 时跳过 probe，预览按需选档
+pub(super) fn decode_sync(
     path: PathBuf,
     need_px: u32,
     rotation: Rotation,
@@ -63,6 +63,16 @@ pub(super) async fn decode_task(
         preview,
         elapsed: started.elapsed(),
     })
+}
+
+/// gpui 后台执行器入口；启动预解码在 application() 之前跑，直接用 `decode_sync`
+pub(super) async fn decode_task(
+    path: PathBuf,
+    need_px: u32,
+    rotation: Rotation,
+    known_meta: Option<ImageMeta>,
+) -> Result<Decoded, String> {
+    decode_sync(path, need_px, rotation, known_meta)
 }
 
 impl Spike {
