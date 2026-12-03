@@ -62,6 +62,9 @@ pub struct Spike {
     first_frame_logged: bool,
     /// 首张图片纹理就绪只记一次
     first_image_logged: bool,
+    /// 节流内存日志：上屏次数与上次记录时的 RSS（MB）
+    mem_log_count: u32,
+    mem_logged_rss: usize,
     /// 启动阶段提前解码的首图结果
     preload: Option<load::Preloaded>,
     /// 系统深浅色变化时通知重绘（首帧后注册）
@@ -182,6 +185,8 @@ impl Spike {
             started_at,
             first_frame_logged: false,
             first_image_logged: false,
+            mem_log_count: 0,
+            mem_logged_rss: 0,
             preload: None,
             _appearance_sub: None,
             _visibility_sub: None,
@@ -311,6 +316,30 @@ impl Spike {
             bytes as f64 / 1_048_576.0,
             budget as f64 / 1_048_576.0
         )
+    }
+
+    /// 低频记录内存：每 16 次上屏，或 RSS 比上次记录上涨 32 MB
+    ///
+    /// 普通翻页不写日志，避免几十张图刷出几十行；上涨阈值保证不遗漏峰值。
+    fn maybe_log_memory(&mut self) {
+        self.mem_log_count = self.mem_log_count.wrapping_add(1);
+        #[cfg(windows)]
+        let rss = win::memory_mb().map(|(now, _)| now);
+        #[cfg(not(windows))]
+        let rss: Option<usize> = None;
+
+        let grown = rss.is_some_and(|now| now >= self.mem_logged_rss.saturating_add(32));
+        if !grown && self.mem_log_count % 16 != 0 {
+            return;
+        }
+        if let Some(now) = rss {
+            self.mem_logged_rss = now;
+        }
+        crate::spike_log!(
+            "[SPIKE] memory after {} images · {}",
+            self.mem_log_count,
+            self.mem_usage()
+        );
     }
 
     /// 首帧日志 + 窗口状态变化时重设窗口外观

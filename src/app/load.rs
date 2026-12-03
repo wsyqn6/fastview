@@ -571,6 +571,7 @@ impl Spike {
         if let Some(path) = refresh_info {
             self.refresh_photo_info(path, cx);
         }
+        self.maybe_log_memory();
         cx.notify();
     }
 
@@ -623,6 +624,7 @@ impl Spike {
         if let Some(path) = refresh_info {
             self.refresh_photo_info(path, cx);
         }
+        self.maybe_log_memory();
         cx.notify();
     }
 
