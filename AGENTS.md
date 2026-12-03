@@ -25,7 +25,7 @@
 | 组件 | 选型 |
 |------|------|
 | 🎨 GUI（主线） | eframe/egui 0.34 |
-| 🎨 GUI（gpui 线） | gpui-unofficial 1.28.1 + gpui-platform-gpui-unofficial（独立 crate） |
+| 🎨 GUI（gpui 线） | gpui-unofficial 1.30.2 + gpui-platform-gpui-unofficial（独立 crate） |
 | 🖼️ 图片 | image 0.25（全质量解码）+ WIC（缩放预览 / EXIF / 尺寸） |
 | 📂 对话框 | rfd 0.16（egui 线）/ gpui_windows 原生 dialog（gpui 线） |
 | ⚙️ 配置 | serde + dirs |

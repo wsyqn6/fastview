@@ -511,6 +511,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -800,9 +806,9 @@ dependencies = [
 
 [[package]]
 name = "collections-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc720ee191b626b713dfea9d7d03ff6b482cf6d9b7f185c67a6197b4faa5064e"
+checksum = "76c8aee3696724bbf0356b35f5fe05c108b4c9652d9861ed1550394ccc3d42c3"
 dependencies = [
  "gpui-util-gpui-unofficial",
  "indexmap",
@@ -984,8 +990,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags 2.13.2",
- "fontdb",
- "harfrust",
+ "fontdb 0.23.0",
+ "harfrust 0.5.2",
  "linebender_resource_handle",
  "log",
  "rangemap",
@@ -1084,9 +1090,9 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "derive-refineable-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4946baf39522602d482d5c4797b53e9c44b863177d6c54d67c316109325ead"
+checksum = "e628ce620655aff14c5ce3a2df1357c3f9406cb4801d818ee1d0ea2252acf758"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1435,7 +1441,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "raw-window-handle",
- "resvg",
+ "resvg 0.46.0",
  "serde",
  "serde_json",
  "windows 0.61.3",
@@ -1499,12 +1505,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
-name = "float_next_after"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
-
-[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1560,6 +1560,19 @@ dependencies = [
  "slotmap",
  "tinyvec",
  "ttf-parser",
+]
+
+[[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
 ]
 
 [[package]]
@@ -1830,9 +1843,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-apple-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "765b8ebb29eed23d9139501c88b2899b2a79a0e2017f2f27da11218a4e0ae9f4"
+checksum = "699233945a8c2ed30f212b1f281436b29ba9012b090b89ed7e7084203e88e32f"
 dependencies = [
  "anyhow",
  "async-task",
@@ -1870,9 +1883,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-ios-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5303d890a907286c7e20615020341671771406cb8b0581e2cffbe2613feb1c7"
+checksum = "bbccb4014b6014e7398e7401239cbcffec179ce4040bf9cce5e3c123b0d06f1c"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1892,9 +1905,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-linux-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ed953915fa53697d2b5b72828cc12328cc84d35c5bba3b13187964f0aef5825"
+checksum = "e561fd86bd05087c72b62718ca2f66470ea8fcd878e435e8765ab52abd5333d1"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -1937,9 +1950,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-macos-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ade86b45021b477518fbf6d85b3f72c8f66a5a265e784da68c319e6ee2e499bf"
+checksum = "120a3d34279db93e0a56c69e2326027f37c5993fe3c9e5a198c03af4f0747270"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -1971,6 +1984,7 @@ dependencies = [
  "raw-window-handle",
  "scheduler-gpui-unofficial",
  "semver",
+ "serde_json",
  "smallvec",
  "strum",
  "uuid",
@@ -1978,9 +1992,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-macros-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36e58e5ce84c4452491d64486641b783403bddc59ba0a4533075c0dcc2f4089c"
+checksum = "d39439353843e184a7c7bc39cffee5bade3fca2b267478cb766b5174dc4ece69"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -1990,9 +2004,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-platform-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47317c7158b281b5ed895316b7e287a6c2ed93e62f3599fe4a5dfd52d96ad9b3"
+checksum = "e56f64d607c3982a45763ff06d0b025503e72abf14965d52d9a075572ae295d7"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2006,9 +2020,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-shared-string-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6a8062fc9975485eb9079604bc4f8388868e6eebcca734eabbc76a0ce86540b"
+checksum = "3489d56801bc62ea7e2f6db1b49945198174027d66b49aa2e1ff6fcda7e246df"
 dependencies = [
  "schemars",
  "serde",
@@ -2017,9 +2031,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d641e3f0b270406e20f2cdc79f809c77532b9f444bc258497bd498129f9064bc"
+checksum = "8c8eef86aeef28265effefc014397be6c27f96ad8d9e881f092aef6c6c3b0a7a"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2045,7 +2059,7 @@ dependencies = [
  "itertools",
  "libc",
  "log",
- "lyon",
+ "lyon_path",
  "num_cpus",
  "objc2-core-foundation",
  "objc2-core-video",
@@ -2058,7 +2072,7 @@ dependencies = [
  "raw-window-handle",
  "refineable-gpui-unofficial",
  "regex",
- "resvg",
+ "resvg 0.49.0",
  "scheduler-gpui-unofficial",
  "schemars",
  "seahash",
@@ -2071,10 +2085,11 @@ dependencies = [
  "sum-tree-gpui-unofficial",
  "taffy",
  "thiserror 2.0.21",
+ "tiny-skia-path 0.12.0",
  "ttf-parser",
  "unicode-segmentation",
  "url",
- "usvg",
+ "usvg 0.49.0",
  "uuid",
  "waker-fn",
  "windows 0.62.2",
@@ -2083,9 +2098,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-util-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea4cae31808b29b8a89fbe21216485bb58aceb17f8949f50c89c3a159075e672"
+checksum = "870f7a541f6335a38a4ccecba5f3907e1fd79339f6d2439ebb26b8947bf6d8fc"
 dependencies = [
  "anyhow",
  "log",
@@ -2094,9 +2109,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-web-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dea1ecc9acb9e14ace13e8396c070210720204dafd7141974df6e674d0dbf41c"
+checksum = "f54b340bb3660a54463e31f9c516fee1d0ef465613854c328bd179028be830e1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2124,9 +2139,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-wgpu-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "310d9c36e63c42232294b88826fa9927bd88480c848047b4ef5f494512ac83d1"
+checksum = "753bf0670a72b7b36c45ec9a2502c0652f7fffaecd0d0ae6e269689ae8a8b5db"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2136,6 +2151,7 @@ dependencies = [
  "gpui-unofficial",
  "gpui-util-gpui-unofficial",
  "itertools",
+ "js-sys",
  "log",
  "parking_lot",
  "profiling",
@@ -2151,9 +2167,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-windows-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "316e1f5ec13bff7d53c9b8eeaeafd784ab0cd54a83d70d78760963819f277bd5"
+checksum = "710c414b08ae3f43c8f2ac9efe77f7b9303828575affdc67cb87c7fb631ed178"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2201,6 +2217,18 @@ dependencies = [
  "bytemuck",
  "core_maths",
  "read-fonts 0.37.0",
+ "smallvec",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.41.0",
  "smallvec",
 ]
 
@@ -2313,9 +2341,9 @@ dependencies = [
 
 [[package]]
 name = "http-client-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c928b5dd05a30da00550918085f50ccd2d8bab6965dbcf7fa3450699e95b69fc"
+checksum = "1851c6db8d4aa3b9f3942f82d6205132de5a5046aa9dff495d6c528673a1a1cb"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2541,6 +2569,12 @@ name = "imagesize"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
+
+[[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "imgref"
@@ -2828,26 +2862,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lyon"
-version = "1.0.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd0578bdecb7d6d88987b8b2b1e3a4e2f81df9d0ece1078623324a567904e7b7"
-dependencies = [
- "lyon_algorithms",
- "lyon_tessellation",
-]
-
-[[package]]
-name = "lyon_algorithms"
-version = "1.0.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3a6b9d4e8b48acd531fbf1241ad9b270df6e60b6b92bdea1469f4f40899d805"
-dependencies = [
- "lyon_path",
- "num-traits",
-]
-
-[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2865,17 +2879,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c463f9c428b7fc5ec885dcd39ce4aa61e29111d0e33483f6f98c74e89d8621e"
 dependencies = [
  "lyon_geom",
- "num-traits",
-]
-
-[[package]]
-name = "lyon_tessellation"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd4872650e70dc907dd4f7ebc449d7d657a0d2658e423b2e724970870bbbf75b"
-dependencies = [
- "float_next_after",
- "lyon_path",
  "num-traits",
 ]
 
@@ -4216,9 +4219,9 @@ dependencies = [
 
 [[package]]
 name = "refineable-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49fe3f80947ec2fde40aaa5aa7e04a7c871b9355d476764e0f3b2cf7e35e025c"
+checksum = "97394cfa8eb833b25a4e3095d157a759a344c37b3b98a165e5d55c9347d77534"
 dependencies = [
  "derive-refineable-gpui-unofficial",
 ]
@@ -4270,8 +4273,26 @@ dependencies = [
  "pico-args",
  "rgb",
  "svgtypes",
- "tiny-skia",
- "usvg",
+ "tiny-skia 0.11.4",
+ "usvg 0.46.0",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "resvg"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1572844b6727a1bf842190e9947641a68ac44bed83f50afb4bd1407a2564bee8"
+dependencies = [
+ "bytemuck",
+ "gif",
+ "image-webp",
+ "log",
+ "pico-args",
+ "rgb",
+ "svgtypes",
+ "tiny-skia 0.12.0",
+ "usvg 0.49.0",
  "zune-jpeg",
 ]
 
@@ -4380,9 +4401,9 @@ dependencies = [
 
 [[package]]
 name = "scheduler-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4875c22247b491e687a00fc7090428b5f3a0744a0545fff8e5b5ffe431c480ab"
+checksum = "39635f3080cdae16ffc68f5a1a172787a253da6c1fb8092936d59cff69badf90"
 dependencies = [
  "async-task",
  "backtrace",
@@ -4808,9 +4829,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sum-tree-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cff5cac2ebaa209396f66d85372e5f16f00d95c4d15d0a2ae3214d3d508dab8b"
+checksum = "2f11d74fccd4c340750f5c2d4c8d71d863bf2c9e4c84de1d1e7aed6297f76464"
 dependencies = [
  "heapless",
  "rayon",
@@ -5057,7 +5078,22 @@ dependencies = [
  "cfg-if",
  "log",
  "png 0.17.16",
- "tiny-skia-path",
+ "tiny-skia-path 0.11.4",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png 0.18.1",
+ "tiny-skia-path 0.12.0",
 ]
 
 [[package]]
@@ -5065,6 +5101,17 @@ name = "tiny-skia-path"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -5325,11 +5372,11 @@ version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e419dff010bb12512b0ae9e3d2f318dfbdf0167fde7eb05465134d4e8756076f"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "data-url",
  "flate2",
- "fontdb",
- "imagesize",
+ "fontdb 0.23.0",
+ "imagesize 0.14.0",
  "kurbo",
  "log",
  "pico-args",
@@ -5339,7 +5386,35 @@ dependencies = [
  "siphasher",
  "strict-num",
  "svgtypes",
- "tiny-skia-path",
+ "tiny-skia-path 0.11.4",
+ "unicode-bidi",
+ "unicode-script",
+ "unicode-vo",
+ "xmlwriter",
+]
+
+[[package]]
+name = "usvg"
+version = "0.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c"
+dependencies = [
+ "base64 0.23.1",
+ "data-url",
+ "flate2",
+ "fontdb 0.24.0",
+ "harfrust 0.12.0",
+ "imagesize 0.15.0",
+ "kurbo",
+ "log",
+ "pico-args",
+ "roxmltree 0.21.2",
+ "simplecss",
+ "siphasher",
+ "skrifa 0.44.0",
+ "strict-num",
+ "svgtypes",
+ "tiny-skia-path 0.12.0",
  "unicode-bidi",
  "unicode-script",
  "unicode-vo",
@@ -6842,9 +6917,9 @@ dependencies = [
 
 [[package]]
 name = "ztracing-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "126aa72bc85209aa9ba718ac9bed86c0030efc4663206b795aa4e487a40e5c13"
+checksum = "cae6d0e22dca9f15e4508d1666f6df48cbd801e6ba914453ae822c0463129d23"
 dependencies = [
  "tracing",
  "ztracing-macro-gpui-unofficial",
@@ -6852,9 +6927,9 @@ dependencies = [
 
 [[package]]
 name = "ztracing-macro-gpui-unofficial"
-version = "1.28.1"
+version = "1.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5879404d2f2b78c66eed689eed9d9bd2a3fb2fb964202c81b3cfe244d686f447"
+checksum = "f466b05be7ac34170d9a630073f4b0d1c663403b09562123254bfcdfd0af1638"
 
 [[package]]
 name = "zune-core"
