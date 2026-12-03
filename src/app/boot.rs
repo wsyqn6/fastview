@@ -51,12 +51,8 @@ pub fn run() {
     #[cfg(windows)]
     let (incoming_tx, incoming_rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
 
-    // application() 构造 gpui 平台（WindowsPlatform / DirectWrite），
-    // run() 才启动消息循环并回调；分开计时才能定位 app 阶段的真实归属
-    let app = application();
-    let after_app_new = Instant::now();
-
-    // 首图解码与 gpui 事件循环/建窗并行；窗口就绪后按尺寸匹配复用
+    // 首图解码从进程一开始就在独立线程跑，完整覆盖 gpui 的字体枚举、D3D 初始化与建窗；
+    // 放在 application() 之后会让 40~70 ms 的解码落到首帧之后，白等一次。
     let (preload_tx, preload_rx) = std::sync::mpsc::channel::<super::load::Preloaded>();
     let preload_spec = initial_path.clone().and_then(|path| {
         matches!(
@@ -66,26 +62,28 @@ pub fn run() {
         .then_some((path, speculative_need_px()))
     });
     if let Some((path, need_px)) = &preload_spec {
-        let tx = preload_tx.clone();
+        let tx = preload_tx;
         let path = path.clone();
         let need_px = *need_px;
-        app.background_executor()
-            .spawn(async move {
-                let result = super::load::decode_task(
-                    path.clone(),
-                    need_px,
-                    crate::decode::Rotation::None,
-                    None,
-                )
-                .await;
-                let _ = tx.send(super::load::Preloaded {
-                    path,
-                    need_px,
-                    result,
-                });
-            })
-            .detach();
+        crate::spike_log!(
+            "[SPIKE] preload started after {} ms",
+            started_at.elapsed().as_millis()
+        );
+        std::thread::spawn(move || {
+            let result =
+                super::load::decode_sync(path.clone(), need_px, crate::decode::Rotation::None, None);
+            let _ = tx.send(super::load::Preloaded {
+                path,
+                need_px,
+                result,
+            });
+        });
     }
+
+    // application() 构造 gpui 平台（WindowsPlatform / DirectWrite），
+    // run() 才启动消息循环并回调；分开计时才能定位 app 阶段的真实归属
+    let app = application();
+    let after_app_new = Instant::now();
 
     app.run(move |cx: &mut App| {
         let after_app = Instant::now();
