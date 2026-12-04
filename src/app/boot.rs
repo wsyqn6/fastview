@@ -70,8 +70,12 @@ pub fn run() {
             started_at.elapsed().as_millis()
         );
         std::thread::spawn(move || {
-            let result =
-                super::load::decode_sync(path.clone(), need_px, crate::decode::Rotation::None, None);
+            let result = super::load::decode_sync(
+                path.clone(),
+                need_px,
+                crate::decode::Rotation::None,
+                None,
+            );
             let _ = tx.send(super::load::Preloaded {
                 path,
                 need_px,

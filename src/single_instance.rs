@@ -10,11 +10,10 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, EnumWindows, FindWindowExW,
-    GetClassNameW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible,
-    SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindowAsync, SW_RESTORE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA,
-    WNDCLASSW,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, EnumWindows, FindWindowExW, GetClassNameW,
+    GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_COPYDATA, WNDCLASSW,
 };
 use windows::core::{BOOL, PCWSTR};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};

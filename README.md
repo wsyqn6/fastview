@@ -26,6 +26,8 @@
 
 FastView is a minimalist image viewer built with Rust and gpui-unofficial. On Windows it uses WIC DCT scaling for a fast first frame, then fills in detail on demand, with a self-drawn titlebar and native backdrop materials.
 
+**Platform: Windows 10/11 only.** WIC, shell thumbnails, single-instance and native materials have no cross-platform fallback, so no Linux/macOS builds are provided.
+
 **Core Philosophy**: Do one thing well — view images fast.
 
 ### ✨ Features
@@ -134,6 +136,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ### 🚀 项目简介
 
 FastView 是一款极简图片查看器，基于 Rust 与 gpui-unofficial。Windows 上用 WIC DCT 缩放先出首帧，再按需补清晰，配合自绘标题栏与系统材质。
+
+**平台：仅 Windows 10/11。** WIC、系统缩略图、单实例与系统材质没有跨平台替代实现，暂不提供 Linux/macOS 版本。
 
 **核心理念**：专注做好一件事 —— 快速查看图片。
 

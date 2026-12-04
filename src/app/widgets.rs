@@ -4,9 +4,9 @@
 //! 线条统一交给 `PathBuilder::stroke`，不需要手动展开成三角形。
 
 use gpui::{
-    AnyElement, Context, Div, HighlightStyle, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Point, Size, Stateful, StyledText, UnderlineStyle, Window, WindowControlArea, canvas, div,
-    point, prelude::*, px,
+    AnyElement, Context, Div, HighlightStyle, Hsla, MouseButton, MouseDownEvent, PathBuilder,
+    Pixels, Point, Size, Stateful, StyledText, UnderlineStyle, Window, WindowControlArea, canvas,
+    div, point, prelude::*, px,
 };
 
 use super::theme::{ICON_SIZE, Palette, RADIUS_PANEL, WINDOW_BUTTON_WIDTH};
