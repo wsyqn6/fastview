@@ -7,14 +7,16 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  PROJECT_NAME: fastview
 
 jobs:
-  # Windows 发布：gpui 线当前仅 Windows 可发布
+  # 构建与发布放在同一 job：省掉 artifact 上传/下载与额外的 runner
+  # 保留 job id `release-windows`，沿用已有 rust-cache 键
   release-windows:
-    name: Release Windows
+    name: Build & Publish (Windows)
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -36,40 +38,12 @@ jobs:
 
       - name: Create package
         shell: pwsh
-        run: |
-          Compress-Archive -Path "target\release\${{ env.PROJECT_NAME }}.exe" -DestinationPath "target\release\${{ env.PROJECT_NAME }}-windows-x86_64.zip"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: target/release/${{ env.PROJECT_NAME }}-windows-x86_64.zip
-          retention-days: 30
-
-  # 创建 GitHub Release
-  create-release:
-    name: Create GitHub Release
-    needs: [release-windows]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
+        run: Compress-Archive -Path "target\release\fastview.exe" -DestinationPath "target\release\fastview-windows-x86_64.zip"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2.0.8
         with:
-          files: |
-            artifacts/release-windows/*
+          files: target/release/fastview-windows-x86_64.zip
           draft: false
           prerelease: false
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
