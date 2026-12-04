@@ -4,7 +4,7 @@
 
 本项目只维护 **Windows** 一条发布线，配置了两个 workflow：
 
-1. **CI (`ci.yml`)** —— 格式、clippy、测试与验收包
+1. **CI (`ci.yml`)** —— 格式、clippy 与测试
 2. **Release (`release.yml`)** —— 推送 `v*` tag 时构建并创建 Release
 
 > 不构建 Linux / macOS：WIC、系统缩略图、单实例、文件关联、DWM 材质均为 Windows 专属，非 Windows 目标当前无法编译。详见 `AGENTS.md` 的「平台策略」。
@@ -15,12 +15,15 @@
 
 ### 触发条件
 
-- push 到 `main` 或 `explore/gpui`
+- push 到 `main` 或 `explore/gpui`（只改 `**.md` / `docs/**` 时不触发）
 - Pull Request 到 `main`
+- 手动 `workflow_dispatch`
+
+同一分支的新提交会取消排队中的旧运行（`concurrency`），不会两个 job 抢同一份缓存。
 
 ### 执行任务
 
-`check`（`windows-latest`）：
+`check`（`windows-latest`，约 5 分钟）：
 
 ```bash
 cargo fmt --check
@@ -28,7 +31,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --bin fastview
 ```
 
-`build-release`（仅 push `main` 时）：构建 release 并上传 `fastview.exe` 验收包，保留 7 天。
+release 构建只在 tag 时做一次，CI 不再重复构建 `--release`。
 
 本地复现 CI 失败：
 
@@ -52,6 +55,8 @@ git push origin v0.4.0
 ```
 
 ### 执行流程
+
+构建与发布在同一个 job 内完成（不经过 artifact 中转），约 6~7 分钟：
 
 1. 用 tag 名（去掉前缀 `v`）覆写 `Cargo.toml` 的 `version`
 2. `cargo build --release`

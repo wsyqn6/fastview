@@ -3,14 +3,23 @@ name: CI
 on:
   push:
     branches: [ main, explore/gpui ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+# 同一分支的新提交取消旧运行，避免排队白等
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 代码质量检查 + 测试（gpui 线 Windows 优先）
+  # 代码质量检查 + 测试。release 构建只在 v* tag 时由 release.yml 做一次
   check:
     name: Check & Test
     runs-on: windows-latest
@@ -35,30 +44,3 @@ jobs:
 
       - name: Run tests
         run: cargo test --bin fastview
-
-  # 发布构建：push main 时产出验收包，正式发布由 v* tag 触发 release.yml
-  build-release:
-    name: Build Release (Windows)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
-    runs-on: windows-latest
-    timeout-minutes: 20
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release
-        run: cargo build --release
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: fastview-windows
-          path: target/release/fastview.exe
-          retention-days: 7
