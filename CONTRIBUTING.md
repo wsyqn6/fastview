@@ -1,6 +1,6 @@
 # Contributing to FastView
 
-> **Current Version**: 0.4.0 (Development Preview, Windows-first)
+> **Current Version**: 0.4.0 (Development Preview, Windows-only)
 
 Thank you for your interest in contributing to FastView! This document provides guidelines and instructions for contributing.
 
@@ -9,7 +9,7 @@ Thank you for your interest in contributing to FastView! This document provides 
 ### Prerequisites
 
 - Rust 1.88 or later (edition 2024 + let-chains; [installation guide](https://www.rust-lang.org/tools/install))
-- Windows 10/11 (gpui line is Windows-first; Linux/macOS builds are not covered by CI yet)
+- Windows 10/11（项目只支持并发布 Windows；Linux/macOS 当前无法编译，也不在 CI 覆盖范围内）
 - Git
 - Your favorite code editor (VS Code with rust-analyzer recommended)
 

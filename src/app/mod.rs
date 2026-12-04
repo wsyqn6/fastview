@@ -329,7 +329,7 @@ impl Spike {
         let rss: Option<usize> = None;
 
         let grown = rss.is_some_and(|now| now >= self.mem_logged_rss.saturating_add(32));
-        if !grown && self.mem_log_count % 16 != 0 {
+        if !grown && !self.mem_log_count.is_multiple_of(16) {
             return;
         }
         if let Some(now) = rss {

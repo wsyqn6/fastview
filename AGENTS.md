@@ -83,16 +83,18 @@ egui + `image` 旧链路的三个病灶，gpui 线不再重复：
 - **Qt 兼容性提示**：日志出现 `Qt: Untested Windows version 10.0 detected!`；当前链路无可疑点，先视为外部模块提示，复现时用进程模块列表定位。
 
 ## 🌿 分支策略
-- `main`：egui 主线，**暂时冻结、不迭代**，只作为功能参考。
-- `explore/gpui`：gpui 重写线，**与 egui 无任何代码共享**，只保持功能对齐；代码在根目录 `src/`，根 `Cargo.toml` 直接依赖 gpui（早期实验在 `spike/gpui-spike`，现已并入主线）。
-- gpui 线**不必照搬 main**：main 的设计与实现不一定合理、简洁、高效。
+- `main`：**发布分支**，代码即 gpui 线，保持可发布；发布时由 `explore/gpui` fast-forward 过来。
+- `explore/gpui`：**开发线**，功能与实验先落在这里，`ci.yml` 同样会检查。
+- `archive/egui`：旧的 egui 实现，**仅作参考、不迭代**，与主线无代码共享。
+- gpui 线**不必照搬存档**：egui 的设计与实现不一定合理、简洁、高效。
   允许在功能一致的前提下重新设计，选择更简单、更正确、更高性能的实现。
-  判断标准是目标（流畅、低占用、UI 精美），不是与 main 代码形似。
-- 两条线各自演进，不互相 cherry-pick；公共能力（解码、缓存、配置格式）可各自实现，不强行抽库。
+  判断标准是目标（流畅、低占用、UI 精美），不是与旧代码形似。
+- 不互相 cherry-pick；公共能力（解码、缓存、配置格式）可各自实现，不强行抽库。
 
 ## 🪟 平台策略
-- **Windows 优先**：新能力、性能优化、交互细节都以 Win11 体验为准。
-- macOS / Linux 只保留基本可用（打开、翻页、缩放、退出），不为边缘平台牺牲 Windows 方案。
+- **仅 Windows**：只发布与验证 Windows 版本，新能力、性能优化、交互细节都以 Win11 体验为准。
+- 暂不发布 macOS / Linux，也不承诺其可用性：WIC、系统缩略图、单实例、文件关联、DWM 材质均为 Windows 专属，非 Windows 目标当前无法编译。
+- 跨平台需求出现前不投入三平台 CI 与打包（macOS 签名公证 / Linux 图形依赖）；确需支持时优先补 macOS 的原生缩放解码。
 
 ## 🎛️ Windows 平台能力（实测结论，2026-11）
 - gpui 窗口走 DirectComposition（`WS_EX_NOREDIRECTIONBITMAP`），此模式下：
@@ -181,18 +183,14 @@ egui + `image` 旧链路的三个病灶，gpui 线不再重复：
 - 暂无。图片信息浮层（`I`）已完成，见 `photo_info_panel.rs` / `metadata.rs`。
 
 ## 💾 配置路径
-- egui 主线：`%APPDATA%\fastview\settings.json`
-- gpui spike：`%APPDATA%\fastview\gpui-settings.json`（独立文件，避免两条线互相覆盖字段）
+- `%APPDATA%\fastview\gpui-settings.json`（`archive/egui` 用的是旧的 `settings.json`）
 
 ## 📦 构建命令
 ```bash
 # 开发构建
 cargo build
 
-# 运行主线（egui，main 分支）
-cargo run --release -- <图片路径>
-
-# 运行 gpui 线（explore/gpui 分支，当前 checkout，可直接传图片路径）
+# 运行（main 与 explore/gpui 代码一致，可直接传图片路径）
 cargo run --release -- <图片路径>
 ```
 
