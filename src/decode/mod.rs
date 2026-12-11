@@ -2,7 +2,7 @@
 //!
 //! 设计要点（详见 AGENTS.md「图像管道」）：
 //! - 只按「当前需要的设备像素」解码，不整图解码；
-//! - JPEG 走 WIC DCT 缩放，其余格式整图解码后缩放；
+//! - JPEG 走 WIC DCT 缩放，`image` 不能解的格式（HEIC/AVIF）走 WIC 缩放器，其余 `image` 兜底；
 //! - EXIF 方向在解码后统一应用，避免各后端行为不一致。
 
 mod fallback;
@@ -126,7 +126,33 @@ impl Preview {
 }
 
 /// 只读文件头拿尺寸与方向，耗时在毫秒级
+///
+/// 先让 `image` 猜格式（快且能拿到 JPEG 方向）；它解不了的格式
+/// （HEIC/HEIF/AVIF）再交给 WIC，并区分「缺系统编解码器」与「格式不认识」。
 pub fn probe(path: &Path) -> Result<ImageMeta, String> {
+    let image_err = match probe_image(path) {
+        Ok(meta) => return Ok(meta),
+        Err(err) => err,
+    };
+
+    #[cfg(windows)]
+    match wic::probe(path) {
+        Ok((storage, orientation)) => {
+            return Ok(ImageMeta {
+                storage,
+                orientation,
+                plan: ScalePlan::WicScaler,
+            });
+        }
+        Err(wic::ProbeError::MissingCodec) => return Err(codec_hint(path)),
+        // WIC 也打不开：保留 `image` 的报错，它更贴近用户实际格式
+        Err(wic::ProbeError::Unavailable(_)) => {}
+    }
+
+    Err(image_err)
+}
+
+fn probe_image(path: &Path) -> Result<ImageMeta, String> {
     use image::ImageDecoder;
 
     let reader = image::ImageReader::open(path)
@@ -152,6 +178,21 @@ pub fn probe(path: &Path) -> Result<ImageMeta, String> {
         orientation,
         plan,
     })
+}
+
+/// 缺编解码器时给出可操作的提示，而不是笼统的「无法识别格式」
+#[cfg(windows)]
+fn codec_hint(path: &Path) -> String {
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let package = match extension.as_str() {
+        "heic" | "heif" => "HEIF 图像扩展",
+        "avif" => "AV1 视频扩展",
+        _ => "对应的系统编解码器",
+    };
+    format!("缺少系统编解码器，请安装「{package}」")
 }
 
 /// 选出仍能覆盖 `need_px` 的最大分频（分频越大解码越快）
@@ -220,13 +261,14 @@ pub fn load_preview(
     #[cfg(windows)]
     let wic_result = match meta.plan {
         ScalePlan::Whole => None,
-        ScalePlan::Dct | ScalePlan::WicScaler => Some(wic::decode_scaled(path, tw, th)),
+        ScalePlan::Dct => Some(wic::decode_dct(path, tw, th)),
+        ScalePlan::WicScaler => Some(wic::decode_scaled(path, tw, th)),
     };
     #[cfg(not(windows))]
-    let wic_result: Option<Result<(Vec<u8>, u32, u32), String>> = None;
+    let wic_result: Option<Result<wic::Decoded, String>> = None;
 
     let (bgra, width, height, backend) = match wic_result {
-        Some(Ok((data, w, h))) => (data, w, h, "wic"),
+        Some(Ok(decoded)) => decoded,
         _ => {
             let (data, w, h) = fallback::decode_scaled(path, tw, th)?;
             (data, w, h, "image")
