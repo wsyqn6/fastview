@@ -432,4 +432,32 @@ mod tests {
         };
         assert_eq!(pick_denom_for(&meta, Rotation::None, 20000), 2);
     }
+
+    #[test]
+    fn ico_is_probed_and_decoded_by_image() {
+        let dir = crate::test_util::TempDir::new("ico");
+        let png = dir.path().join("payload.png");
+        image::RgbaImage::from_pixel(32, 16, image::Rgba([200, 30, 40, 255]))
+            .save(&png)
+            .expect("写出 PNG 载荷");
+        let payload = std::fs::read(&png).expect("读取 PNG 载荷");
+
+        // 单条目 ICO：6 字节目录头 + 16 字节目录项 + PNG 载荷
+        let mut ico = Vec::with_capacity(22 + payload.len());
+        ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+        ico.extend_from_slice(&[32, 16, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&payload);
+
+        let path = dir.path().join("icon.ico");
+        std::fs::write(&path, ico).expect("写出 ICO");
+
+        let meta = super::probe(&path).expect("探测 ICO");
+        assert_eq!(meta.storage, (32, 16));
+        assert_eq!(meta.plan, ScalePlan::Whole);
+
+        let preview = super::load_preview(&path, &meta, 32, Rotation::None).expect("解码 ICO");
+        assert_eq!((preview.width(), preview.height()), (32, 16));
+    }
 }

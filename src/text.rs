@@ -74,7 +74,7 @@ strings! {
 
     Loading => "加载中…", "Loading…";
     DropOrOpen => "拖入图片、文件夹或 zip，或按 Ctrl+O 打开", "Drop images, a folder or a zip, or press Ctrl+O";
-    Formats => "支持 JPEG / PNG / WebP / GIF / BMP / TIFF / ZIP", "Supports JPEG / PNG / WebP / GIF / BMP / TIFF / ZIP";
+    Formats => "支持 JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / HEIC / AVIF / ZIP", "Supports JPEG / PNG / WebP / GIF / BMP / TIFF / ICO / HEIC / AVIF / ZIP";
     ModeOriginal => "原始", "Actual";
     ModeFill => "填充", "Fill";
     DropHint => "松开以打开", "Drop to open";

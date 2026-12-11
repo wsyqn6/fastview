@@ -87,6 +87,8 @@ fn format_name(format: ImageFormat) -> Option<String> {
         ImageFormat::Gif => "GIF",
         ImageFormat::Bmp => "BMP",
         ImageFormat::Tiff => "TIFF",
+        ImageFormat::Ico => "ICO",
+        ImageFormat::Avif => "AVIF",
         _ => return None,
     };
     Some(name.to_string())
@@ -96,7 +98,9 @@ fn extension_format(path: &Path) -> Option<String> {
     let extension = path.extension()?.to_string_lossy().to_ascii_uppercase();
     match extension.as_str() {
         "JPG" | "JPEG" => Some("JPEG".to_string()),
-        "PNG" | "WEBP" | "GIF" | "BMP" | "TIF" | "TIFF" => Some(extension),
+        "PNG" | "WEBP" | "GIF" | "BMP" | "TIF" | "TIFF" | "ICO" | "AVIF" | "HEIC" | "HEIF" => {
+            Some(extension)
+        }
         _ => None,
     }
 }
