@@ -475,7 +475,7 @@ impl Spike {
                 pixel_size: decode::display_size(&meta, rotation),
                 denom,
                 rotation,
-                scalable: meta.scalable,
+                scalable: meta.scalable(),
             });
             self.view = viewer::ViewState::default();
             cx.notify();
@@ -563,7 +563,7 @@ impl Spike {
             pixel_size: decode::display_size(&meta, rotation),
             denom,
             rotation,
-            scalable: meta.scalable,
+            scalable: meta.scalable(),
         });
         if changed {
             self.touch_status(cx);
@@ -612,7 +612,7 @@ impl Spike {
             pixel_size: decode::display_size(&meta, rotation),
             denom,
             rotation,
-            scalable: meta.scalable,
+            scalable: meta.scalable(),
         });
         if changed {
             // 换图后重新显示状态栏，并重置自动淡出计时

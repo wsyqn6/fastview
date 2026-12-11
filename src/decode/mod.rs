@@ -2,7 +2,7 @@
 //!
 //! 设计要点（详见 AGENTS.md「图像管道」）：
 //! - 只按「当前需要的设备像素」解码，不整图解码；
-//! - WIC 负责缩放解码，`image` 兜底；
+//! - JPEG 走 WIC DCT 缩放，其余格式整图解码后缩放；
 //! - EXIF 方向在解码后统一应用，避免各后端行为不一致。
 
 mod fallback;
@@ -55,13 +55,24 @@ impl Rotation {
     }
 }
 
+/// 解码策略：同时决定「选档依据」和「走哪条解码后端」
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalePlan {
+    /// JPEG：解码器自带 DCT 缩放，档位越大解码越快
+    Dct,
+    /// WIC 能整帧解码但不能 DCT 缩放（HEIC/AVIF）：缩放只省纹理与上传
+    WicScaler,
+    /// 只能整图解码：档位仅受 atlas 上限约束
+    Whole,
+}
+
 /// 图片元信息（尺寸为「存储尺寸」，未应用方向）
 #[derive(Clone, Copy, Debug)]
 pub struct ImageMeta {
     pub storage: (u32, u32),
     pub orientation: Orientation,
-    /// 是否支持 WIC 缩放解码（仅 JPEG）。其余格式全解码，denom 恒为 1
-    pub scalable: bool,
+    /// 解码能力，决定档位与后端
+    pub plan: ScalePlan,
 }
 
 impl ImageMeta {
@@ -72,6 +83,13 @@ impl ImageMeta {
         } else {
             self.storage
         }
+    }
+
+    /// 放大后能否补更清晰的档位
+    ///
+    /// `Whole` 已一次解到上限，再补只会重复整图解码；其余方案都能按 denom 重解。
+    pub fn scalable(&self) -> bool {
+        self.plan != ScalePlan::Whole
     }
 }
 
@@ -116,7 +134,10 @@ pub fn probe(path: &Path) -> Result<ImageMeta, String> {
         .with_guessed_format()
         .map_err(|err| format!("无法识别格式：{err}"))?;
     // 只有 JPEG 的 WIC 后端能 DCT 缩放；其余格式全解码，选档无意义
-    let scalable = matches!(reader.format(), Some(image::ImageFormat::Jpeg));
+    let plan = match reader.format() {
+        Some(image::ImageFormat::Jpeg) => ScalePlan::Dct,
+        _ => ScalePlan::Whole,
+    };
     let mut decoder = reader
         .into_decoder()
         .map_err(|err| format!("解码器初始化失败：{err}"))?;
@@ -129,7 +150,7 @@ pub fn probe(path: &Path) -> Result<ImageMeta, String> {
     Ok(ImageMeta {
         storage,
         orientation,
-        scalable,
+        plan,
     })
 }
 
@@ -152,20 +173,24 @@ pub fn pick_denom(width: u32, need_px: u32) -> u32 {
 }
 
 /// 按显示宽度对应的源尺寸选档（EXIF 与用户旋转都可能交换宽高）
+///
+/// 能按视口缩放的方案（DCT / WIC 缩放器）优先贴合视口；
+/// 两种方案都必须再叠加 atlas 上限，否则超长图会分配失败。
 pub fn pick_denom_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
-    // 非缩放格式：全解码一次，档位只由 atlas 上限决定，与视口无关
-    if !meta.scalable {
-        return atlas_denom(meta.storage);
+    let atlas = atlas_denom(meta.storage);
+    match meta.plan {
+        // 非缩放格式：档位只由 atlas 上限决定，与视口无关
+        ScalePlan::Whole => atlas,
+        ScalePlan::Dct | ScalePlan::WicScaler => {
+            let swaps = swaps_axes(meta.orientation) ^ rotation.swaps_axes();
+            let source_width = if swaps {
+                meta.storage.1
+            } else {
+                meta.storage.0
+            };
+            pick_denom(source_width, need_px).max(atlas)
+        }
     }
-    let swaps = swaps_axes(meta.orientation) ^ rotation.swaps_axes();
-    pick_denom(
-        if swaps {
-            meta.storage.1
-        } else {
-            meta.storage.0
-        },
-        need_px,
-    )
 }
 
 /// 单边不超过 gpui atlas 上限的最小 1/2ⁿ 分频
@@ -191,19 +216,18 @@ pub fn load_preview(
     let tw = (sw / denom).max(1);
     let th = (sh / denom).max(1);
 
-    // 非缩放格式直接全解码，不再试 WIC（cast 注定失败，只是白费一次 COM 初始化）
+    // 按方案选后端：Whole 直接全解码，省掉一次注定失败的 COM 初始化
     #[cfg(windows)]
-    let wic_result = if meta.scalable {
-        wic::decode_scaled(path, tw, th)
-    } else {
-        Err("skip wic".into())
+    let wic_result = match meta.plan {
+        ScalePlan::Whole => None,
+        ScalePlan::Dct | ScalePlan::WicScaler => Some(wic::decode_scaled(path, tw, th)),
     };
     #[cfg(not(windows))]
-    let wic_result: Result<(Vec<u8>, u32, u32), String> = Err("WIC 仅 Windows 可用".into());
+    let wic_result: Option<Result<(Vec<u8>, u32, u32), String>> = None;
 
     let (bgra, width, height, backend) = match wic_result {
-        Ok((data, w, h)) => (data, w, h, "wic"),
-        Err(_) => {
+        Some(Ok((data, w, h))) => (data, w, h, "wic"),
+        _ => {
             let (data, w, h) = fallback::decode_scaled(path, tw, th)?;
             (data, w, h, "image")
         }
@@ -256,7 +280,7 @@ fn normalize(buffer: image::RgbaImage, orientation: Orientation) -> image::RgbaI
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageMeta, Rotation, pick_denom, pick_denom_for};
+    use super::{ImageMeta, Rotation, ScalePlan, pick_denom, pick_denom_for};
 
     #[test]
     fn picks_largest_denom_covering_viewport() {
@@ -305,32 +329,65 @@ mod tests {
         let meta = ImageMeta {
             storage: (4000, 2000),
             orientation: image::metadata::Orientation::NoTransforms,
-            scalable: true,
+            plan: ScalePlan::Dct,
         };
         assert_eq!(pick_denom_for(&meta, Rotation::None, 1000), 4);
         assert_eq!(pick_denom_for(&meta, Rotation::Cw90, 1000), 2);
     }
 
     #[test]
-    fn non_scalable_always_full_size() {
+    fn whole_plan_always_full_size() {
         let meta = ImageMeta {
             storage: (3840, 2160),
             orientation: image::metadata::Orientation::NoTransforms,
-            scalable: false,
+            plan: ScalePlan::Whole,
         };
         // 非缩放格式：视口多小都全解码，不触发多级补档
+        assert!(!meta.scalable());
         assert_eq!(pick_denom_for(&meta, Rotation::None, 200), 1);
         assert_eq!(pick_denom_for(&meta, Rotation::Cw90, 4000), 1);
     }
 
     #[test]
-    fn non_scalable_capped_by_atlas() {
+    fn whole_plan_capped_by_atlas() {
         let meta = ImageMeta {
             storage: (20000, 2000),
             orientation: image::metadata::Orientation::NoTransforms,
-            scalable: false,
+            plan: ScalePlan::Whole,
         };
         // 20000 超过 atlas 上限，必须降到 1/2 才能上传
         assert_eq!(pick_denom_for(&meta, Rotation::None, 200), 2);
+    }
+
+    #[test]
+    fn wic_scaler_fits_viewport_but_respects_atlas() {
+        let meta = ImageMeta {
+            storage: (4000, 3000),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: ScalePlan::WicScaler,
+        };
+        // 缩放器只省纹理：视口小就选大 denom，放大后可再补档
+        assert!(meta.scalable());
+        assert_eq!(pick_denom_for(&meta, Rotation::None, 1000), 4);
+
+        // 超长图放大到原始尺寸时，atlas 上限仍把 denom 抬到 2
+        let panorama = ImageMeta {
+            storage: (20000, 2000),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: ScalePlan::WicScaler,
+        };
+        assert_eq!(pick_denom_for(&panorama, Rotation::None, 20000), 2);
+        // 视口更小时继续降档，不受 atlas 限制
+        assert_eq!(pick_denom_for(&panorama, Rotation::None, 200), 8);
+    }
+
+    #[test]
+    fn dct_plan_still_capped_by_atlas() {
+        let meta = ImageMeta {
+            storage: (20000, 2000),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: ScalePlan::Dct,
+        };
+        assert_eq!(pick_denom_for(&meta, Rotation::None, 20000), 2);
     }
 }

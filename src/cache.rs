@@ -187,7 +187,7 @@ fn texture_bytes(texture: &RenderImage) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode::ImageMeta;
+    use crate::decode::{ImageMeta, ScalePlan};
     use gpui::RenderImage;
     use image::RgbaImage;
 
@@ -195,7 +195,7 @@ mod tests {
         ImageMeta {
             storage: (width, height),
             orientation: image::metadata::Orientation::NoTransforms,
-            scalable: true,
+            plan: ScalePlan::Dct,
         }
     }
 
