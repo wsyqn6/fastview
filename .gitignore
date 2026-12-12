@@ -3,3 +3,6 @@
 target
 *.png
 docs/superpowers
+# 本地性能测试样张与临时下载包，不入库
+test_pic/
+*.zip

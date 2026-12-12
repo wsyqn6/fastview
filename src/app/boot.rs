@@ -15,13 +15,19 @@ use super::theme;
 #[cfg(windows)]
 use crate::win;
 
-/// 启动阶段按初始窗口尺寸估算解码宽度；放大一点避免复用时分辨率不够
-fn speculative_need_px() -> u32 {
+/// 启动阶段的开窗尺寸猜测：用真实初始内容区尺寸（960×640 窗口减去标题栏），
+/// 不额外放大——多留的余量会把竖图从 1/8 顶到 1/4，白解一次还要多缩一次
+fn speculative_need() -> super::load::Need {
     #[cfg(windows)]
     let scale = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
     #[cfg(not(windows))]
     let scale = 1.0;
-    (960.0 * scale * 1.25).round().max(1.0) as u32
+    let width = 960.0f32;
+    let height = 640.0 - theme::TITLEBAR_HEIGHT;
+    super::load::Need::Fit {
+        viewport: (width, height),
+        scale_factor: scale,
+    }
 }
 
 /// 创建主窗口并运行事件循环
@@ -54,33 +60,24 @@ pub fn run() {
     // 首图解码从进程一开始就在独立线程跑，完整覆盖 gpui 的字体枚举、D3D 初始化与建窗；
     // 放在 application() 之后会让 40~70 ms 的解码落到首帧之后，白等一次。
     let (preload_tx, preload_rx) = std::sync::mpsc::channel::<super::load::Preloaded>();
-    let preload_spec = initial_path.clone().and_then(|path| {
+    let preload_spec = initial_path.clone().filter(|path| {
         matches!(
-            crate::folder::input_kind(&path),
+            crate::folder::input_kind(path),
             crate::folder::InputKind::Image
         )
-        .then_some((path, speculative_need_px()))
     });
-    if let Some((path, need_px)) = &preload_spec {
+    if let Some(path) = &preload_spec {
         let tx = preload_tx;
         let path = path.clone();
-        let need_px = *need_px;
+        let need = speculative_need();
         crate::spike_log!(
             "[SPIKE] preload started after {} ms",
             started_at.elapsed().as_millis()
         );
         std::thread::spawn(move || {
-            let result = super::load::decode_sync(
-                path.clone(),
-                need_px,
-                crate::decode::Rotation::None,
-                None,
-            );
-            let _ = tx.send(super::load::Preloaded {
-                path,
-                need_px,
-                result,
-            });
+            let result =
+                super::load::decode_sync(path.clone(), need, crate::decode::Rotation::None, None);
+            let _ = tx.send(super::load::Preloaded { path, result });
         });
     }
 
@@ -162,8 +159,10 @@ pub fn run() {
                 after_view.duration_since(after_native).as_millis(),
             );
 
-            if let Ok(preloaded) = preload_rx.try_recv() {
-                view.update(cx, |this, _| this.set_preload(preloaded));
+            // 预解码线程可能还差几十毫秒才出结果：把接收端交给视图，
+            // 首个 open_path 会等它，避免同一张图再解一遍
+            if let Some(path) = preload_spec {
+                view.update(cx, |this, _| this.set_preload_source(path, preload_rx));
             }
 
             // 让内容区直接接收键盘快捷键

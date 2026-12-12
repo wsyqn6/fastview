@@ -19,17 +19,42 @@ use crate::text::TextKey;
 use crate::win;
 use crate::{folder, viewer};
 
+/// 缩放停下多久后才补清晰档；短于这个间隔的连续缩放不值得解一张全图
+const SHARPEN_SETTLE: Duration = Duration::from_millis(120);
+
+/// 等启动预解码的上限：正常一次解码就够，超过就当它失败，别再卡着首图
+const PRELOAD_WAIT: Duration = Duration::from_secs(3);
+
+/// 等启动预解码线程的结果；5 ms 轮询而不是阻塞 recv，避免占住执行器线程
+async fn wait_preload(
+    rx: std::sync::mpsc::Receiver<Preloaded>,
+    exec: &gpui::BackgroundExecutor,
+    limit: Duration,
+) -> Option<Preloaded> {
+    let started = Instant::now();
+    loop {
+        match rx.try_recv() {
+            Ok(preloaded) => return Some(preloaded),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if started.elapsed() > limit {
+                    return None;
+                }
+                exec.timer(Duration::from_millis(5)).await;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+        }
+    }
+}
+
 /// 后台 probe + 解码的结果
 pub(super) struct Decoded {
     pub(super) meta: ImageMeta,
     pub(super) preview: Preview,
     pub(super) elapsed: Duration,
 }
-
-/// 启动阶段提前解码的首图结果；窗口就绪后按路径与缩放匹配复用
+/// 启动阶段提前解码的首图结果；窗口就绪后按路径与纹理尺寸匹配复用
 pub(super) struct Preloaded {
     pub(super) path: PathBuf,
-    pub(super) need_px: u32,
     pub(super) result: Result<Decoded, String>,
 }
 
@@ -45,10 +70,41 @@ fn size_diff(a: Size<Pixels>, b: Size<Pixels>) -> Pixels {
     px(dx.abs().max(dy.abs()))
 }
 
-/// 统一的后台解码：已有 meta 时跳过 probe，预览按需选档
+/// 选档依据：`Fit` 按视口推算显示尺寸，补档 / 旋转复解直接给目标宽度
+///
+/// 显示尺寸要 probe 之后才知道（竖图在宽窗口下远小于视口宽），
+/// 而 probe 要 20~60 ms，不能放在 UI 线程，所以「怎么算」随任务一起进后台。
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Need {
+    Fit {
+        viewport: (f32, f32),
+        scale_factor: f32,
+    },
+    Width(u32),
+}
+
+impl Need {
+    /// 解析成解码需求宽度（原始像素，不量化）
+    ///
+    /// 量化只用于缩图目标与缓存键：先量化会把 1/8 这种临界档顶到 1/4，
+    /// 白解一档还要多缩一次（实测 32MP 竖图首图多花 120 ms）。
+    fn resolve(self, meta: &ImageMeta, rotation: Rotation) -> u32 {
+        let (width, _) = decode::display_size(meta, rotation);
+        let need = match self {
+            Self::Fit {
+                viewport,
+                scale_factor,
+            } => decode::fit_need_px(meta, rotation, viewport, scale_factor),
+            Self::Width(need) => need,
+        };
+        need.clamp(1, width.max(1))
+    }
+}
+
+/// 统一的后台解码：已有 meta 时跳过 probe，预览按目标宽度选档
 pub(super) fn decode_sync(
     path: PathBuf,
-    need_px: u32,
+    need: Need,
     rotation: Rotation,
     known_meta: Option<ImageMeta>,
 ) -> Result<Decoded, String> {
@@ -57,6 +113,7 @@ pub(super) fn decode_sync(
         Some(meta) => meta,
         None => decode::probe(&path)?,
     };
+    let need_px = need.resolve(&meta, rotation);
     let preview = decode::load_preview(&path, &meta, need_px, rotation)?;
     Ok(Decoded {
         meta,
@@ -68,11 +125,11 @@ pub(super) fn decode_sync(
 /// gpui 后台执行器入口；启动预解码在 application() 之前跑，直接用 `decode_sync`
 pub(super) async fn decode_task(
     path: PathBuf,
-    need_px: u32,
+    need: Need,
     rotation: Rotation,
     known_meta: Option<ImageMeta>,
 ) -> Result<Decoded, String> {
-    decode_sync(path, need_px, rotation, known_meta)
+    decode_sync(path, need, rotation, known_meta)
 }
 
 impl Spike {
@@ -207,9 +264,14 @@ impl Spike {
         );
     }
 
-    /// 保存启动阶段提前解码的结果，等待窗口就绪后匹配复用
-    pub(super) fn set_preload(&mut self, preload: Preloaded) {
-        self.preload = Some(preload);
+    /// 启动阶段预解码可能在窗口就绪后几十毫秒才结束，先接住接收端，
+    /// 首个 `open_path` 会等它，避免同一张图再解一遍（实测多花 496 ms）
+    pub(super) fn set_preload_source(
+        &mut self,
+        path: PathBuf,
+        rx: std::sync::mpsc::Receiver<Preloaded>,
+    ) {
+        self.preload_rx = Some((path, rx));
     }
 
     /// 首图后的预取延后，避免和启动/首帧抢 CPU；切图仍立即预取
@@ -259,11 +321,11 @@ impl Spike {
         self.view = Default::default();
         self.error = None;
         let texture = viewer::texture(preview);
-        self.present(path, meta, Rotation::None, denom, texture, window, cx);
+        self.present(path, meta, Rotation::None, tex_size.0, texture, window, cx);
         self.log_first_image(source);
         self.maybe_fit_window(fit_window, window, cx);
         crate::spike_log!(
-            "[SPIKE] {name} → {}x{} (1/{denom}) via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB · {source}",
+            "[SPIKE] {name} → {}x{} decode 1/{denom} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB · {source}",
             display.0,
             display.1,
             elapsed.as_millis(),
@@ -345,32 +407,23 @@ impl Spike {
         self.sharpen_failed = None;
         self.sync_folder(&path, window, cx);
 
-        let need_px = self.need_px(window);
+        let view = self.view_size(window);
+        let viewport = (f32::from(view.width), f32::from(view.height));
+        let scale_factor = window.scale_factor();
 
-        // 启动阶段预解码：尺寸够用就直接复用，避免重复 probe + WIC 解码
-        if let Some(preloaded) = self
-            .preload
-            .take()
-            .filter(|preloaded| preloaded.path == path && preloaded.need_px >= need_px)
-        {
-            match preloaded.result {
-                Ok(decoded) => {
-                    self.loading = false;
-                    self.present_decoded(path, decoded, fit_window, window, cx, "preloaded");
-                    return;
-                }
-                Err(message) => {
-                    crate::spike_log!("[SPIKE] preload failed: {message}");
-                }
-            }
-        }
+        // 启动阶段预解码：还没结束就等它（线程早在进程启动时就跑了），
+        // 直接丢掉再解一遍等于白花一次解码
+        let waiting = match &self.preload_rx {
+            Some((target, _)) if target == &path => self.preload_rx.take().map(|(_, rx)| rx),
+            _ => None,
+        };
 
-        // 缓存命中：连 probe 都省掉；有更清晰的已解码档就直接复用，不白解一张粗档
+        // 缓存命中：连 probe 都省掉；有够清晰的已解码纹理就直接复用，不白解一张粗档
         if let Some(meta) = self.cache.meta(&path) {
-            let max_denom = decode::pick_denom_for(&meta, Rotation::None, need_px);
-            if let Some((denom, texture)) = self.cache.best_for(&path, Rotation::None, max_denom) {
+            let need_px = self.fit_need_px(&meta, window);
+            if let Some((width, texture)) = self.cache.best_for(&path, Rotation::None, need_px) {
                 crate::spike_log!(
-                    "[SPIKE] {} hit cache 1/{denom} ({}x{})",
+                    "[SPIKE] {} hit cache {width}px ({}x{})",
                     folder::file_name(&path),
                     meta.storage.0,
                     meta.storage.1
@@ -378,7 +431,7 @@ impl Spike {
                 self.loading = false;
                 self.view = viewer::ViewState::default();
                 let first_image = !self.first_image_logged;
-                self.present_cached(path, meta, Rotation::None, denom, texture, cx);
+                self.present_cached(path, meta, Rotation::None, width, texture, cx);
                 self.log_first_image("cache hit");
                 self.maybe_fit_window(fit_window, window, cx);
                 self.maybe_prefetch(first_image, window, cx);
@@ -387,9 +440,11 @@ impl Spike {
         }
 
         crate::spike_log!(
-            "[SPIKE] loading {} (need {need_px}px @{}x)",
+            "[SPIKE] loading {} (viewport {}x{} @{}x)",
             path.display(),
-            window.scale_factor()
+            viewport.0,
+            viewport.1,
+            scale_factor
         );
         cx.notify();
 
@@ -398,10 +453,52 @@ impl Spike {
             if stale(&this, cx, load_id) {
                 return;
             }
-            let result = cx
-                .background_executor()
-                .spawn(decode_task(path.clone(), need_px, Rotation::None, None))
-                .await;
+
+            // 预解码已在跑：等它的结果，比另起一次解码快一整次解码时间
+            let preloaded = match waiting {
+                Some(rx) => wait_preload(rx, cx.background_executor(), PRELOAD_WAIT).await,
+                None => None,
+            };
+            let reused = preloaded.and_then(|preloaded| match preloaded.result {
+                Ok(decoded)
+                    if preloaded.path == path
+                        && (decoded.preview.width() as f32 * decode::UPSAMPLE_TOLERANCE)
+                            >= decode::fit_need_px(
+                                &decoded.meta,
+                                Rotation::None,
+                                viewport,
+                                scale_factor,
+                            ) as f32 =>
+                {
+                    Some(decoded)
+                }
+                Ok(_) => {
+                    crate::spike_log!("[SPIKE] preload too small, re-decoding");
+                    None
+                }
+                Err(message) => {
+                    crate::spike_log!("[SPIKE] preload failed: {message}");
+                    None
+                }
+            });
+
+            let (result, source) = match reused {
+                Some(decoded) => (Ok(decoded), "preloaded"),
+                None => (
+                    cx.background_executor()
+                        .spawn(decode_task(
+                            path.clone(),
+                            Need::Fit {
+                                viewport,
+                                scale_factor,
+                            },
+                            Rotation::None,
+                            None,
+                        ))
+                        .await,
+                    "decoded",
+                ),
+            };
 
             this.update_in(cx, |this, window, cx| {
                 // 已被更新的请求取代
@@ -411,7 +508,7 @@ impl Spike {
                 this.loading = false;
                 match result {
                     Ok(decoded) => {
-                        this.present_decoded(path, decoded, fit_window, window, cx, "decoded");
+                        this.present_decoded(path, decoded, fit_window, window, cx, source);
                     }
                     Err(message) => {
                         this.error = Some(message);
@@ -452,7 +549,6 @@ impl Spike {
         }
         // 提前克隆纹理与档位，结束对 self.image 的借用（后面要可变借用 self）
         let source = Arc::clone(&current.image);
-        let current_denom = current.denom;
         let Some(meta) = self.cache.meta(&path) else {
             return;
         };
@@ -462,18 +558,17 @@ impl Spike {
         self.rotate_id = self.rotate_id.wrapping_add(1);
         let rotate_id = self.rotate_id;
 
-        // 目标角度的选档可能和当前角度不同（90° 时源宽变成源高），
-        // 必须用同一个 need_px 算出的 denom 查缓存，否则来回旋转永远不命中。
-        let need_px = self.need_px(window);
-        let denom = decode::pick_denom_for(&meta, rotation, need_px);
+        // 90° 旋转会交换显示宽高，需求宽度也随角度变化；查缓存必须用同一个
+        // need，否则来回旋转永远不命中。
+        let need_px = self.fit_need_px_for(&meta, rotation, window);
 
         // 命中缓存：直接换纹理。不能再走 present，否则同一个 Arc 会被当成旧档位回收
-        if let Some(texture) = self.cache.get(&path, rotation, denom) {
+        if let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px) {
             self.image = Some(viewer::LoadedImage {
                 path,
                 image: texture,
                 pixel_size: decode::display_size(&meta, rotation),
-                denom,
+                tex_width: width,
                 rotation,
                 scalable: meta.scalable(),
             });
@@ -485,16 +580,17 @@ impl Spike {
         let name = folder::file_name(&path);
 
         // 即时旋转当前纹理：90° 像素重排 ~20ms，远快于重解全图 120ms
-        // 走 present 让纹理纳入缓存管理（否则 atlas 无法回收）；denom 沿用当前档位，
+        // 走 present 让纹理纳入缓存管理（否则 atlas 无法回收）；档位沿用当前纹理，
         // 下一帧 schedule_sharpen 会按目标角度重新选档，后台补到足够清晰。
         if let Some(rotated) = viewer::rotate_texture(&source, clockwise) {
+            let rotated_width = rotated.size(0).width.0.max(0) as u32;
             crate::spike_log!("[SPIKE] {name} rotated to {rotation:?} (instant texture)");
             self.view = viewer::ViewState::default();
             self.present(
                 path.clone(),
                 meta,
                 rotation,
-                current_denom,
+                rotated_width,
                 Arc::new(rotated),
                 window,
                 cx,
@@ -518,7 +614,12 @@ impl Spike {
             }
             let result = cx
                 .background_executor()
-                .spawn(decode_task(path.clone(), need_px, rotation, Some(meta)))
+                .spawn(decode_task(
+                    path.clone(),
+                    Need::Width(need_px),
+                    rotation,
+                    Some(meta),
+                ))
                 .await;
 
             this.update_in(cx, |this, window, cx| {
@@ -528,10 +629,10 @@ impl Spike {
                 let Ok(Decoded { meta, preview, .. }) = result else {
                     return;
                 };
-                let denom = preview.denom;
+                let width = preview.width();
                 let texture = viewer::texture(preview);
                 this.view = viewer::ViewState::default();
-                this.present(path, meta, rotation, denom, texture, window, cx);
+                this.present(path, meta, rotation, width, texture, window, cx);
             })
             .ok();
         })
@@ -545,7 +646,7 @@ impl Spike {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        denom: u32,
+        tex_width: u32,
         texture: Arc<RenderImage>,
         cx: &mut Context<Self>,
     ) {
@@ -561,7 +662,7 @@ impl Spike {
             path,
             image: texture,
             pixel_size: decode::display_size(&meta, rotation),
-            denom,
+            tex_width,
             rotation,
             scalable: meta.scalable(),
         });
@@ -584,7 +685,7 @@ impl Spike {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        denom: u32,
+        tex_width: u32,
         texture: Arc<RenderImage>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -597,7 +698,7 @@ impl Spike {
             path.clone(),
             meta,
             rotation,
-            denom,
+            tex_width,
             Arc::clone(&texture),
             &path,
         );
@@ -610,7 +711,7 @@ impl Spike {
             path,
             image: texture,
             pixel_size: decode::display_size(&meta, rotation),
-            denom,
+            tex_width,
             rotation,
             scalable: meta.scalable(),
         });
@@ -633,7 +734,9 @@ impl Spike {
         let Some(folder) = self.folder.as_ref() else {
             return;
         };
-        let need_px = self.need_px(window);
+        let view = self.view_size(window);
+        let viewport = (f32::from(view.width), f32::from(view.height));
+        let scale_factor = window.scale_factor();
         let load_id = self.load_id;
 
         // 目录只有两张图时前后邻居重合，必须去重，否则同一张会被解两次
@@ -660,7 +763,15 @@ impl Spike {
                     let started = Instant::now();
                     let decoded = cx
                         .background_executor()
-                        .spawn(decode_task(path.clone(), need_px, Rotation::None, None))
+                        .spawn(decode_task(
+                            path.clone(),
+                            Need::Fit {
+                                viewport,
+                                scale_factor,
+                            },
+                            Rotation::None,
+                            None,
+                        ))
                         .await;
                     Some((decoded, started))
                 };
@@ -674,7 +785,7 @@ impl Spike {
                     if this.image.as_ref().is_some_and(|image| image.path == path) {
                         return;
                     }
-                    let denom = preview.denom;
+                    let width = preview.width();
                     let texture = viewer::texture(preview);
                     let keep = this
                         .image
@@ -686,7 +797,7 @@ impl Spike {
                         path.clone(),
                         meta,
                         Rotation::None,
-                        denom,
+                        width,
                         texture,
                         &keep,
                     );
@@ -694,7 +805,7 @@ impl Spike {
                         let _ = window.drop_image(image);
                     }
                     crate::spike_log!(
-                        "[SPIKE] prefetched {} 1/{denom} in {} ms",
+                        "[SPIKE] prefetched {} {width}px in {} ms",
                         folder::file_name(&path),
                         started.elapsed().as_millis()
                     );
@@ -721,17 +832,53 @@ impl Spike {
             .max(1.0) as u32;
 
         if !image.needs_sharper(need_px) {
+            self.sharpen_need = None;
             return;
         }
-        let want = decode::pick_denom(image.pixel_size.0, need_px);
         let path = image.path.clone();
         let rotation = image.rotation;
-        // 去重 key 含图片与角度：缩放中途 want 变化或换图后，旧任务不再代表当前需求
+
+        // 防抖：滚轮缩放时 need 每帧都在变，立刻补档会沿路连开十几个全解码
+        // （实测 13 个并发、峰值 RSS 1.8 GB）。need 稳定满 SHARPEN_SETTLE 才开工。
+        if self.sharpen_need.as_ref() != Some(&(path.clone(), need_px)) {
+            self.sharpen_need = Some((path.clone(), need_px));
+            self.sharpen_since = Instant::now();
+        }
+        let elapsed = self.sharpen_since.elapsed();
+        if elapsed < SHARPEN_SETTLE {
+            // 缩放已经停下就不会再有帧：排一次重绘把补档接上
+            if !self.sharpen_wake {
+                self.sharpen_wake = true;
+                let wait = SHARPEN_SETTLE - elapsed + Duration::from_millis(8);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    this.update(cx, |this, cx| {
+                        this.sharpen_wake = false;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            return;
+        }
+
+        // 目标宽度取原始需求（量化只用于缩图目标，否则临界档会白跳一档）
+        let want = need_px.min(image.pixel_size.0).max(1);
+        // 同一张图同一角度只跑一个补档：want 在缩放中不断变化，按 want 去重
+        // 会为每帧新开一个全解码，串行等待比并发解一堆更省内存
+        if self
+            .sharpen
+            .as_ref()
+            .is_some_and(|(p, r, _)| p == &path && *r == rotation)
+        {
+            return;
+        }
         let busy = |key: &Option<(PathBuf, Rotation, u32)>| {
             key.as_ref()
-                .is_some_and(|(p, r, d)| p == &path && r == &rotation && *d == want)
+                .is_some_and(|(p, r, w)| p == &path && r == &rotation && *w == want)
         };
-        if busy(&self.sharpen) || busy(&self.sharpen_failed) {
+        if busy(&self.sharpen_failed) {
             return;
         }
 
@@ -741,19 +888,19 @@ impl Spike {
         // 翻页往返时同档可能已缓存：命中直接换纹理，省掉后台全解码
         let known_meta = self.cache.meta(&path);
         if let Some(meta) = known_meta
-            && let Some(texture) = self.cache.get(&path, rotation, want)
+            && let Some((width, texture)) = self.cache.best_for(&path, rotation, want)
         {
             crate::spike_log!(
-                "[SPIKE] {} sharpen hit cache 1/{want}",
+                "[SPIKE] {} sharpen hit cache {width}px",
                 folder::file_name(&path)
             );
             // 同步完成补档，清掉占位标志；present_cached 不改 view
             self.sharpen = None;
-            self.present_cached(path, meta, rotation, want, texture, cx);
+            self.present_cached(path, meta, rotation, width, texture, cx);
             return;
         }
 
-        crate::spike_log!("[SPIKE] sharpening to 1/{want} (need {need_px}px)");
+        crate::spike_log!("[SPIKE] sharpening to {want}px (need {need_px}px)");
 
         cx.spawn(async move |this, cx| {
             // 排队期间已切图：清掉占位标志，让新图的补档不受阻
@@ -769,7 +916,12 @@ impl Spike {
             }
             let result = cx
                 .background_executor()
-                .spawn(decode_task(path.clone(), need_px, rotation, known_meta))
+                .spawn(decode_task(
+                    path.clone(),
+                    Need::Width(want),
+                    rotation,
+                    known_meta,
+                ))
                 .await;
 
             this.update_in(cx, |this, window, cx| {
@@ -794,13 +946,14 @@ impl Spike {
                         preview,
                         elapsed,
                     }) => {
+                        let width = preview.width();
                         let denom = preview.denom;
                         let tex_size = (preview.width(), preview.height());
                         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
                         let texture = viewer::texture(preview);
-                        this.present(path, meta, rotation, denom, texture, window, cx);
+                        this.present(path, meta, rotation, width, texture, window, cx);
                         crate::spike_log!(
-                            "[SPIKE] sharpened to 1/{denom} in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
+                            "[SPIKE] sharpened to {width}px (decode 1/{denom}) in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
                             elapsed.as_millis(),
                             tex_size.0,
                             tex_size.1,

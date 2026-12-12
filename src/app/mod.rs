@@ -65,8 +65,8 @@ pub struct Spike {
     /// 节流内存日志：上屏次数与上次记录时的 RSS（MB）
     mem_log_count: u32,
     mem_logged_rss: usize,
-    /// 启动阶段提前解码的首图结果
-    preload: Option<load::Preloaded>,
+    /// 启动阶段提前解码的首图结果接收端（首个 open_path 会等它）
+    preload_rx: Option<(PathBuf, std::sync::mpsc::Receiver<load::Preloaded>)>,
     /// 系统深浅色变化时通知重绘（首帧后注册）
     _appearance_sub: Option<Subscription>,
     /// 窗口真正显示时 DWM 会重建框架，需要再压一次边框设置
@@ -80,10 +80,15 @@ pub struct Spike {
     load_id: u64,
     /// 旋转序号：连续旋转时只保留最后一次的结果
     rotate_id: u64,
-    /// 正在补的清晰档（图片 + 角度 + 1/denom），None 表示空闲
+    /// 正在补的清晰档（图片 + 角度 + 目标纹理宽度），None 表示空闲
     sharpen: Option<(PathBuf, decode::Rotation, u32)>,
     /// 补过但失败的档，避免每帧重试；旋转会清掉，允许新角度重试
     sharpen_failed: Option<(PathBuf, decode::Rotation, u32)>,
+    /// 补档防抖：need 连续稳定一段时间才开工（滚轮缩放时 need 每帧都在变）
+    sharpen_need: Option<(PathBuf, u32)>,
+    sharpen_since: Instant,
+    /// 已排了一个「防抖期满后重绘」的定时任务
+    sharpen_wake: bool,
     /// 同目录图片列表：翻页与缩略图条共用
     folder: Option<folder::Folder>,
     /// 当前 zip 的临时解压目录；切换来源时自动清理
@@ -187,7 +192,7 @@ impl Spike {
             first_image_logged: false,
             mem_log_count: 0,
             mem_logged_rss: 0,
-            preload: None,
+            preload_rx: None,
             _appearance_sub: None,
             _visibility_sub: None,
             image: None,
@@ -198,6 +203,9 @@ impl Spike {
             rotate_id: 0,
             sharpen: None,
             sharpen_failed: None,
+            sharpen_need: None,
+            sharpen_since: Instant::now(),
+            sharpen_wake: false,
             folder: None,
             archive: None,
             window_fit_enabled: auto_window_size,
@@ -295,10 +303,28 @@ impl Spike {
             .unwrap_or_else(|| size(px(1.0), px(1.0)))
     }
 
-    /// 视口宽度对应的设备像素（解码选档用）
-    fn need_px(&self, window: &Window) -> u32 {
-        let width: f32 = self.view_size(window).width.into();
-        (width * window.scale_factor()).round().max(1.0) as u32
+    /// 图片在视口内按「适应」显示时的目标纹理宽度（解码选档与缓存查询用）
+    ///
+    /// 不能直接用视口宽度：竖图在宽窗口、全屏或用户改过窗口比例时，
+    /// 显示宽度远小于视口宽度，按视口宽度选档会白解 1~2 档。
+    /// 这里返回原始需求，量化只发生在缩图目标与缓存键上。
+    fn fit_need_px_for(
+        &self,
+        meta: &crate::decode::ImageMeta,
+        rotation: crate::decode::Rotation,
+        window: &Window,
+    ) -> u32 {
+        let view = self.view_size(window);
+        crate::decode::fit_need_px(
+            meta,
+            rotation,
+            (f32::from(view.width), f32::from(view.height)),
+            window.scale_factor(),
+        )
+    }
+
+    fn fit_need_px(&self, meta: &crate::decode::ImageMeta, window: &Window) -> u32 {
+        self.fit_need_px_for(meta, crate::decode::Rotation::None, window)
     }
 
     /// 进程 RSS / 纹理缓存占用摘要，供调试日志复用

@@ -106,7 +106,7 @@ pub fn display_size(meta: &ImageMeta, rotation: Rotation) -> (u32, u32) {
 /// 一张按需解码的预览图（BGRA，自上而下）
 pub struct Preview {
     pub buffer: image::RgbaImage,
-    /// 相对原始尺寸的分频（1/denom），用于判断是否需要补更清晰的一档
+    /// 解码时用的 1/2ⁿ 档位；纹理实际尺寸会被缩到显示尺寸，见 `width()`
     pub denom: u32,
     pub backend: &'static str,
 }
@@ -195,13 +195,12 @@ fn codec_hint(path: &Path) -> String {
     format!("缺少系统编解码器，请安装「{package}」")
 }
 
-/// 选出仍能覆盖 `need_px` 的最大分频（分频越大解码越快）
-///
-/// 允许 7% 的插值放大：相邻档位的像素量差 4 倍，为几个百分点把整图
+/// 允许的插值放大比例：相邻档位的像素量差 4 倍，为几个百分点把整图
 /// 解一遍不划算（实测 2160px 源、need 1149px 时，1/2 档插值放大仅 6.4%）。
-pub fn pick_denom(width: u32, need_px: u32) -> u32 {
-    const UPSAMPLE_TOLERANCE: f32 = 1.07;
+pub const UPSAMPLE_TOLERANCE: f32 = 1.07;
 
+/// 选出仍能覆盖 `need_px` 的最大分频（分频越大解码越快）
+pub fn pick_denom(width: u32, need_px: u32) -> u32 {
     let need = need_px.max(1) as f32;
     let mut denom = MAX_DENOM;
     while denom > 1 {
@@ -211,6 +210,43 @@ pub fn pick_denom(width: u32, need_px: u32) -> u32 {
         denom /= 2;
     }
     1
+}
+
+/// 目标纹理宽度：按 256 量化
+///
+/// 缩放与窗口拖动会让需求宽度每帧微变，量化后同一档不会被反复重解，
+/// 代价是纹理最多多存 256 px（约 1.2 倍以内的过采样）。
+pub fn target_width(need_px: u32, source_width: u32) -> u32 {
+    need_px
+        .max(1)
+        .div_ceil(256)
+        .saturating_mul(256)
+        .min(source_width.max(1))
+}
+
+/// 过采样超过这个倍数才值得再缩一次（缩放器开销随目标尺寸增长）
+const SHRINK_RATIO: f32 = 1.25;
+
+/// Fit 模式下图片显示宽度对应的设备像素
+///
+/// 选档必须以「图片在视口里的实际显示尺寸」为准：竖图在宽窗口、全屏、
+/// 用户改过窗口比例时，显示宽度都远小于视口宽度，按视口宽度选档会白解
+/// 一档甚至两档（实测 32MP 竖图全屏 1/1 = 147 MB，实际只需 1/2 = 35 MB）。
+pub fn fit_need_px(
+    meta: &ImageMeta,
+    rotation: Rotation,
+    viewport: (f32, f32),
+    scale_factor: f32,
+) -> u32 {
+    let (width, height) = display_size(meta, rotation);
+    let (view_w, view_h) = viewport;
+    let scale = scale_factor.max(0.1);
+
+    // 逻辑尺寸取整到 1 px 以上，避免极小图出现除零
+    let base_w = (width as f32 / scale).max(1.0);
+    let base_h = (height as f32 / scale).max(1.0);
+    let fit = (view_w / base_w).min(view_h / base_h).min(1.0);
+    (width as f32 * fit).round().max(1.0) as u32
 }
 
 /// 按显示宽度对应的源尺寸选档（EXIF 与用户旋转都可能交换宽高）
@@ -253,6 +289,7 @@ pub fn load_preview(
     rotation: Rotation,
 ) -> Result<Preview, String> {
     let (sw, sh) = meta.storage;
+    // 选档用原始需求（不量化）：量化会把临界档往上顶一档，白解一次
     let denom = pick_denom_for(meta, rotation, need_px);
     let tw = (sw / denom).max(1);
     let th = (sh / denom).max(1);
@@ -285,11 +322,45 @@ pub fn load_preview(
         Rotation::Cw180 => image::imageops::rotate180(&buffer),
         Rotation::Cw270 => image::imageops::rotate270(&buffer),
     };
+    // 1/2ⁿ 只能按「不小于显示尺寸」吸附，常留下 1.3~2.4 倍过采样；
+    // 缩到显示尺寸后纹理与上传都按实际像素算，画质也优于 GPU 一次双线性降采样。
+    let buffer = if meta.scalable() {
+        shrink_to_need(buffer, need_px)
+    } else {
+        buffer
+    };
     Ok(Preview {
         buffer,
         denom,
         backend,
     })
+}
+
+/// 过采样明显时缩到「256 对齐的需求宽度」；`Whole` 方案纹理只有一份，不再降采样
+fn shrink_to_need(buffer: image::RgbaImage, need_px: u32) -> image::RgbaImage {
+    let (width, height) = (buffer.width(), buffer.height());
+    // 缓存键就是纹理宽度：缩到 256 对齐的宽度，窗口小幅变化才能复用同一张
+    let need = target_width(need_px, width).max(1);
+    if width as f32 <= need as f32 * SHRINK_RATIO {
+        return buffer;
+    }
+
+    let target_h = ((need as f32 * height as f32 / width as f32).round() as u32).max(1);
+    #[cfg(windows)]
+    if let Ok((data, scaled_w, scaled_h)) =
+        wic::scale_bgra(buffer.as_raw(), width, height, need, target_h)
+        && let Some(scaled) = image::RgbaImage::from_raw(scaled_w, scaled_h, data)
+    {
+        return scaled;
+    }
+
+    // 非 Windows 或缩放失败：退回 image 的重采样（慢但结果正确）
+    image::imageops::resize(
+        &buffer,
+        need,
+        target_h,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 fn swaps_axes(orientation: Orientation) -> bool {
@@ -431,6 +502,84 @@ mod tests {
             plan: ScalePlan::Dct,
         };
         assert_eq!(pick_denom_for(&meta, Rotation::None, 20000), 2);
+    }
+
+    #[test]
+    fn fit_need_follows_displayed_size() {
+        use super::{ImageMeta, ScalePlan, fit_need_px};
+        use image::metadata::Orientation;
+
+        let portrait = ImageMeta {
+            storage: (5256, 7008),
+            orientation: Orientation::NoTransforms,
+            plan: ScalePlan::Dct,
+        };
+        // 宽窗口：竖图被高度约束，需求宽度只有 480，按视口宽 975 选档会白解两档
+        assert_eq!(
+            fit_need_px(&portrait, Rotation::None, (975.0, 640.0), 1.0),
+            480
+        );
+        // 高窗口：竖图铺满高度
+        assert_eq!(
+            fit_need_px(&portrait, Rotation::None, (975.0, 1600.0), 1.0),
+            975
+        );
+
+        // 横图在宽窗口铺满宽度
+        let landscape = ImageMeta {
+            storage: (7008, 4672),
+            ..portrait
+        };
+        assert_eq!(
+            fit_need_px(&landscape, Rotation::None, (1440.0, 1200.0), 1.0),
+            1440
+        );
+        // HiDPI 按物理像素算
+        assert_eq!(
+            fit_need_px(&landscape, Rotation::None, (960.0, 640.0), 1.5),
+            1440
+        );
+        // 小图不放大
+        let small = ImageMeta {
+            storage: (100, 80),
+            ..portrait
+        };
+        assert_eq!(
+            fit_need_px(&small, Rotation::None, (1440.0, 900.0), 1.0),
+            100
+        );
+    }
+
+    #[test]
+    fn target_width_quantizes_up_and_clamps() {
+        use super::target_width;
+
+        assert_eq!(target_width(1440, 7008), 1536);
+        assert_eq!(target_width(1281, 7008), 1536);
+        assert_eq!(target_width(7007, 7008), 7008);
+        assert_eq!(target_width(9999, 5256), 5256);
+        // 小图不能被量化放大到 256
+        assert_eq!(target_width(100, 32), 32);
+    }
+
+    #[test]
+    fn preview_is_shrunk_to_target_width() {
+        let dir = crate::test_util::TempDir::new("shrink");
+        let path = dir.path().join("wide.jpg");
+        image::RgbImage::from_pixel(2000, 1200, image::Rgb([10, 20, 30]))
+            .save(&path)
+            .expect("写出 JPEG");
+
+        let meta = super::probe(&path).expect("探测");
+        // 需要 700：1/2 档 1000 px 过采样 1.43 倍，缩到 256 对齐的 768
+        let preview = super::load_preview(&path, &meta, 700, Rotation::None).expect("解码");
+        assert_eq!(preview.denom, 2);
+        assert_eq!((preview.width(), preview.height()), (768, 461));
+
+        // 需要 300：1/4 档 500 px 已是能覆盖的最小档，量化目标 512 反而要放大，保持原样
+        let preview = super::load_preview(&path, &meta, 300, Rotation::None).expect("解码");
+        assert_eq!(preview.denom, 4);
+        assert_eq!((preview.width(), preview.height()), (500, 300));
     }
 
     #[test]

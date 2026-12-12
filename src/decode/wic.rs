@@ -158,6 +158,43 @@ unsafe fn copy_transformed(
     }
 }
 
+/// 把已解出的 BGRA 缓冲缩到目标尺寸，用 WIC 的 Fant 插值（质量优于一次双线性）
+pub fn scale_bgra(
+    buffer: &[u8],
+    width: u32,
+    height: u32,
+    tw: u32,
+    th: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    crate::com::ensure()?;
+
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+        let bitmap = factory
+            .CreateBitmapFromMemory(
+                width,
+                height,
+                &GUID_WICPixelFormat32bppBGRA,
+                width * 4,
+                buffer,
+            )
+            .map_err(err)?;
+        let scaler: IWICBitmapScaler = factory.CreateBitmapScaler().map_err(err)?;
+        let (target_w, target_h) = (tw.clamp(1, width), th.clamp(1, height));
+        scaler
+            .Initialize(&bitmap, target_w, target_h, WICBitmapInterpolationModeFant)
+            .map_err(err)?;
+
+        let stride = target_w * 4;
+        let mut output = vec![0u8; (stride * target_h) as usize];
+        scaler
+            .CopyPixels(std::ptr::null(), stride, &mut output)
+            .map_err(err)?;
+        Ok((output, target_w, target_h))
+    }
+}
+
 unsafe fn scale_frame(
     factory: &IWICImagingFactory,
     frame: &IWICBitmapFrameDecode,

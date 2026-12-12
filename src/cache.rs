@@ -17,7 +17,7 @@ use crate::decode::{ImageMeta, Rotation};
 /// 单张图缓存的所有档位
 struct Cached {
     meta: ImageMeta,
-    /// (用户旋转, denom) -> 纹理；不同角度各存一份
+    /// (用户旋转, 纹理宽度) -> 纹理；不同角度各存一份
     levels: HashMap<(Rotation, u32), Level>,
     last_used: u64,
 }
@@ -58,37 +58,42 @@ impl ImageCache {
         (self.bytes, self.budget, self.entries.len())
     }
 
-    /// 查指定档位；命中会刷新 LRU
-    pub fn get(&mut self, path: &Path, rotation: Rotation, denom: u32) -> Option<Arc<RenderImage>> {
+    /// 查指定宽度；命中会刷新 LRU
+    pub fn get(&mut self, path: &Path, rotation: Rotation, width: u32) -> Option<Arc<RenderImage>> {
         self.tick += 1;
         let tick = self.tick;
         let cached = self.entries.get_mut(path)?;
         cached.last_used = tick;
         cached
             .levels
-            .get(&(rotation, denom))
+            .get(&(rotation, width))
             .map(|level| Arc::clone(&level.texture))
     }
 
-    /// 找不粗于 `max_denom` 的最近档，避免缓存有可用档却白解一张
+    /// 找能覆盖 `need_width` 的最省纹理，避免缓存有可用档却白解一张
     ///
-    /// denom 越大越省纹理内存；取 ≤ max_denom 中最大的那个，既够清晰又最经济。
+    /// 匹配口径与选档一致：纹理宽度 × 1.07 仍够覆盖需求即可（解码档位本身
+    /// 允许 7% 插值放大），取其中最小的那个，既够清晰又最经济。
+    /// 没有够大的档返回 `None`，调用方需重新解码。
     pub fn best_for(
         &mut self,
         path: &Path,
         rotation: Rotation,
-        max_denom: u32,
+        need_width: u32,
     ) -> Option<(u32, Arc<RenderImage>)> {
         self.tick += 1;
         let tick = self.tick;
         let cached = self.entries.get_mut(path)?;
         cached.last_used = tick;
+        let need = need_width.max(1) as f32;
         cached
             .levels
             .iter()
-            .filter(|((r, denom), _)| *r == rotation && *denom <= max_denom)
-            .max_by_key(|((_, denom), _)| *denom)
-            .map(|((_, denom), level)| (*denom, Arc::clone(&level.texture)))
+            .filter(|((r, width), _)| {
+                *r == rotation && *width as f32 * crate::decode::UPSAMPLE_TOLERANCE >= need
+            })
+            .min_by_key(|((_, width), _)| *width)
+            .map(|((_, width), level)| (*width, Arc::clone(&level.texture)))
     }
 
     /// 写入一个档位，返回需要回收的纹理
@@ -100,7 +105,7 @@ impl ImageCache {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        denom: u32,
+        width: u32,
         texture: Arc<RenderImage>,
         keep: &Path,
     ) -> Vec<Arc<RenderImage>> {
@@ -136,7 +141,7 @@ impl ImageCache {
         // 同档位替换：旧纹理也要交回去回收
         if let Some(old) = cached
             .levels
-            .insert((rotation, denom), Level { texture, bytes })
+            .insert((rotation, width), Level { texture, bytes })
         {
             self.bytes = self.bytes.saturating_sub(old.bytes);
             dropped.push(old.texture);
@@ -212,25 +217,28 @@ mod tests {
         let path = PathBuf::from("a.jpg");
         let texture = texture(64, 64);
 
-        assert!(cache.get(&path, Rotation::None, 2).is_none());
+        assert!(cache.best_for(&path, Rotation::None, 64).is_none());
         cache.insert(
             path.clone(),
             meta(256, 256),
             Rotation::None,
-            2,
+            64,
             Arc::clone(&texture),
             &path,
         );
 
-        let hit = cache.get(&path, Rotation::None, 2).expect("应当命中");
+        let (width, hit) = cache.best_for(&path, Rotation::None, 64).expect("应当命中");
+        assert_eq!(width, 64);
         assert!(Arc::ptr_eq(&hit, &texture));
-        // 其它档位与角度互不影响
-        assert!(cache.get(&path, Rotation::None, 1).is_none());
-        assert!(cache.get(&path, Rotation::Cw90, 2).is_none());
+        // 与选档同一口径：7% 以内可插值放大，超过就得重解
+        assert!(cache.best_for(&path, Rotation::None, 65).is_some());
+        // 需要比缓存更大就得重解；其它角度互不影响
+        assert!(cache.best_for(&path, Rotation::None, 70).is_none());
+        assert!(cache.best_for(&path, Rotation::Cw90, 64).is_none());
     }
 
     #[test]
-    fn best_for_prefers_coarsest_sufficient_level() {
+    fn best_for_picks_smallest_sufficient_width() {
         let mut cache = ImageCache::new(64 * 1024 * 1024);
         let path = PathBuf::from("a.jpg");
         let m = meta(8000, 8000);
@@ -238,7 +246,7 @@ mod tests {
             path.clone(),
             m,
             Rotation::None,
-            1,
+            8000,
             texture(8000, 8000),
             &path,
         );
@@ -246,22 +254,30 @@ mod tests {
             path.clone(),
             m,
             Rotation::None,
-            2,
+            4000,
             texture(4000, 4000),
             &path,
         );
 
-        // 需要 1/4：1/1 和 1/2 都够，取更省内存的 1/2
-        let (denom, _) = cache.best_for(&path, Rotation::None, 4).expect("应当命中");
-        assert_eq!(denom, 2);
-        // 需要 1/1：只有全尺寸档符合
-        let (denom, _) = cache.best_for(&path, Rotation::None, 1).expect("应当命中");
-        assert_eq!(denom, 1);
-        // 需求降到 1/8：1/2 依然够清晰，命中它（最省纹理的可用档）
-        let (denom, _) = cache.best_for(&path, Rotation::None, 8).expect("应当命中");
-        assert_eq!(denom, 2);
+        // 需要 4000：两档都够，取更省内存的 4000
+        let (width, _) = cache
+            .best_for(&path, Rotation::None, 4000)
+            .expect("应当命中");
+        assert_eq!(width, 4000);
+        // 需要 8000：只有全尺寸档符合
+        let (width, _) = cache
+            .best_for(&path, Rotation::None, 8000)
+            .expect("应当命中");
+        assert_eq!(width, 8000);
+        // 需求降到 3000：4000 依然够清晰，命中它（最省纹理的可用档）
+        let (width, _) = cache
+            .best_for(&path, Rotation::None, 3000)
+            .expect("应当命中");
+        assert_eq!(width, 4000);
+        // 需求超过所有缓存档：必须重解
+        assert!(cache.best_for(&path, Rotation::None, 9000).is_none());
         // 角度隔离
-        assert!(cache.best_for(&path, Rotation::Cw90, 4).is_none());
+        assert!(cache.best_for(&path, Rotation::Cw90, 4000).is_none());
     }
 
     #[test]
@@ -276,7 +292,7 @@ mod tests {
             a.clone(),
             meta(64, 64),
             Rotation::None,
-            1,
+            64,
             texture(64, 64),
             &a,
         );
@@ -284,18 +300,18 @@ mod tests {
             b.clone(),
             meta(64, 64),
             Rotation::None,
-            1,
+            64,
             texture(64, 64),
             &b,
         );
         // 摸一下 a，让 b 变成最久未用
-        assert!(cache.get(&a, Rotation::None, 1).is_some());
+        assert!(cache.get(&a, Rotation::None, 64).is_some());
 
         let dropped = cache.insert(
             c.clone(),
             meta(64, 64),
             Rotation::None,
-            1,
+            64,
             texture(64, 64),
             &c,
         );
@@ -316,7 +332,7 @@ mod tests {
             current.clone(),
             meta(64, 64),
             Rotation::None,
-            1,
+            64,
             texture(64, 64),
             &current,
         );
@@ -327,17 +343,17 @@ mod tests {
     }
 
     #[test]
-    fn replacing_same_denom_returns_old_texture() {
+    fn replacing_same_width_returns_old_texture() {
         let mut cache = ImageCache::new(64 * 1024 * 1024);
         let path = PathBuf::from("a.jpg");
         let first = texture(32, 32);
 
-        cache.insert(path.clone(), meta(64, 64), Rotation::None, 1, first, &path);
+        cache.insert(path.clone(), meta(64, 64), Rotation::None, 32, first, &path);
         let dropped = cache.insert(
             path.clone(),
             meta(64, 64),
             Rotation::None,
-            1,
+            32,
             texture(32, 32),
             &path,
         );
@@ -357,16 +373,19 @@ mod tests {
         let path = PathBuf::from("a.jpg");
         let m = meta(64, 64);
 
-        cache.insert(path.clone(), m, Rotation::None, 2, texture(32, 32), &path);
-        cache.insert(path.clone(), m, Rotation::Cw90, 2, texture(32, 32), &path);
+        cache.insert(path.clone(), m, Rotation::None, 32, texture(32, 32), &path);
+        cache.insert(path.clone(), m, Rotation::Cw90, 32, texture(32, 32), &path);
         // 换到 180°：90° 应被淘汰，0° 基准保留
-        let dropped = cache.insert(path.clone(), m, Rotation::Cw180, 2, texture(32, 32), &path);
+        let dropped = cache.insert(path.clone(), m, Rotation::Cw180, 32, texture(32, 32), &path);
 
         assert_eq!(dropped.len(), 1, "旧旋转角度需回收");
-        assert!(cache.get(&path, Rotation::None, 2).is_some(), "0° 基准保留");
-        assert!(cache.get(&path, Rotation::Cw90, 2).is_none(), "90° 被淘汰");
         assert!(
-            cache.get(&path, Rotation::Cw180, 2).is_some(),
+            cache.get(&path, Rotation::None, 32).is_some(),
+            "0° 基准保留"
+        );
+        assert!(cache.get(&path, Rotation::Cw90, 32).is_none(), "90° 被淘汰");
+        assert!(
+            cache.get(&path, Rotation::Cw180, 32).is_some(),
             "新角度在缓存"
         );
     }

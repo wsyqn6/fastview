@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{Bounds, Pixels, Point, RenderImage, Size, point, px, size};
 
-use crate::decode::{Preview, Rotation, pick_denom};
+use crate::decode::{Preview, Rotation};
 
 /// 缩放上下限（逻辑像素 / 图片逻辑像素）
 const MIN_ZOOM: f32 = 0.02;
@@ -25,8 +25,8 @@ pub struct LoadedImage {
     pub image: Arc<RenderImage>,
     /// 显示尺寸（已应用 EXIF 方向与用户旋转，设备像素）
     pub pixel_size: (u32, u32),
-    /// 当前纹理相对原始尺寸的分频（1/denom）
-    pub denom: u32,
+    /// 纹理宽度（设备像素）；低于显示需求说明该补更清晰的一档
+    pub tex_width: u32,
     /// 当前纹理已应用的用户旋转（切图时重置）
     pub rotation: Rotation,
     /// 是否支持缩放解码；false 时纹理已是全尺寸，禁止补档
@@ -49,7 +49,12 @@ impl LoadedImage {
     /// 当前纹理是否已不足以覆盖 `need_px`（需要补更清晰的一档）
     pub fn needs_sharper(&self, need_px: u32) -> bool {
         // 非缩放格式一次解到全尺寸（或 atlas 上限），再补档只会重复全解码
-        self.scalable && pick_denom(self.pixel_size.0, need_px) < self.denom
+        if !self.scalable || self.tex_width >= self.pixel_size.0 {
+            return false;
+        }
+        // need 会随放大超过原图宽度（原图 1:1 以上），此时已经没有更大的一档，
+        // 不设上限会每帧都判定「还差一点」并反复命中缓存（实测刷屏不止）
+        (self.tex_width as f32 * crate::decode::UPSAMPLE_TOLERANCE) < need_px.max(1) as f32
     }
 }
 
