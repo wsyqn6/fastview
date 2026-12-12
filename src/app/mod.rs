@@ -66,7 +66,7 @@ pub struct Spike {
     mem_log_count: u32,
     mem_logged_rss: usize,
     /// 启动阶段提前解码的首图结果接收端（首个 open_path 会等它）
-    preload_rx: Option<(PathBuf, std::sync::mpsc::Receiver<load::Preloaded>)>,
+    preload_rx: Option<(PathBuf, std::sync::mpsc::Receiver<load::PreloadMsg>)>,
     /// 系统深浅色变化时通知重绘（首帧后注册）
     _appearance_sub: Option<Subscription>,
     /// 窗口真正显示时 DWM 会重建框架，需要再压一次边框设置

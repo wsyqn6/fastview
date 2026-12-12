@@ -25,27 +25,6 @@ const SHARPEN_SETTLE: Duration = Duration::from_millis(120);
 /// 等启动预解码的上限：正常一次解码就够，超过就当它失败，别再卡着首图
 const PRELOAD_WAIT: Duration = Duration::from_secs(3);
 
-/// 等启动预解码线程的结果；5 ms 轮询而不是阻塞 recv，避免占住执行器线程
-async fn wait_preload(
-    rx: std::sync::mpsc::Receiver<Preloaded>,
-    exec: &gpui::BackgroundExecutor,
-    limit: Duration,
-) -> Option<Preloaded> {
-    let started = Instant::now();
-    loop {
-        match rx.try_recv() {
-            Ok(preloaded) => return Some(preloaded),
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                if started.elapsed() > limit {
-                    return None;
-                }
-                exec.timer(Duration::from_millis(5)).await;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
-        }
-    }
-}
-
 /// 后台 probe + 解码的结果
 pub(super) struct Decoded {
     pub(super) meta: ImageMeta,
@@ -56,6 +35,43 @@ pub(super) struct Decoded {
 pub(super) struct Preloaded {
     pub(super) path: PathBuf,
     pub(super) result: Result<Decoded, String>,
+}
+
+/// 启动预解码的两段结果：大图先送缩略图占位，再送正式解码
+pub(super) enum PreloadMsg {
+    Thumb(PathBuf, ImageMeta, Preview),
+    Done(Preloaded),
+}
+
+/// 启动预解码线程入口：先送内嵌缩略图，再送正式预览
+///
+/// 缩略图几毫秒就能拿到，大图解码要几百毫秒。这里不设像素门槛：
+/// 小图的正式结果会与缩略图一起进队列，接收端确认「还没解完」才上占位。
+pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sender<PreloadMsg>) {
+    let started = Instant::now();
+    let meta = match decode::probe(&path) {
+        Ok(meta) => meta,
+        Err(message) => {
+            let _ = tx.send(PreloadMsg::Done(Preloaded {
+                path,
+                result: Err(message),
+            }));
+            return;
+        }
+    };
+
+    if let Some(preview) = decode::thumbnail(&path, &meta, decode::THUMB_SIDE) {
+        let _ = tx.send(PreloadMsg::Thumb(path.clone(), meta, preview));
+    }
+
+    let need_px = need.resolve(&meta, Rotation::None);
+    let result =
+        decode::load_preview(&path, &meta, need_px, Rotation::None).map(|preview| Decoded {
+            meta,
+            preview,
+            elapsed: started.elapsed(),
+        });
+    let _ = tx.send(PreloadMsg::Done(Preloaded { path, result }));
 }
 
 /// 解码排队期间generation已变则跳过，省掉无用的后台占用
@@ -269,7 +285,7 @@ impl Spike {
     pub(super) fn set_preload_source(
         &mut self,
         path: PathBuf,
-        rx: std::sync::mpsc::Receiver<Preloaded>,
+        rx: std::sync::mpsc::Receiver<PreloadMsg>,
     ) {
         self.preload_rx = Some((path, rx));
     }
@@ -455,10 +471,42 @@ impl Spike {
             }
 
             // 预解码已在跑：等它的结果，比另起一次解码快一整次解码时间
-            let preloaded = match waiting {
-                Some(rx) => wait_preload(rx, cx.background_executor(), PRELOAD_WAIT).await,
-                None => None,
-            };
+            let mut preloaded = None;
+            if let Some(rx) = waiting {
+                let deadline = Instant::now() + PRELOAD_WAIT;
+                // 缩略图先存着：队列里若已有正式结果，就没必要闪一张糊图
+                let mut thumb = None;
+                loop {
+                    match rx.try_recv() {
+                        Ok(PreloadMsg::Thumb(p, meta, preview)) => thumb = Some((p, meta, preview)),
+                        Ok(PreloadMsg::Done(done)) => {
+                            preloaded = Some(done);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            // 队列排空才说明正式结果还没到，此时占位才有价值；
+                            // 小图的 Thumb 与 Done 会同时到达，走不到这个分支
+                            if let Some((p, meta, preview)) = thumb.take()
+                                && p == path
+                            {
+                                this.update_in(cx, |this, window, cx| {
+                                    if this.load_id == load_id && this.image.is_none() {
+                                        this.present_thumb(p, meta, preview, window, cx);
+                                    }
+                                })
+                                .ok();
+                            }
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(5))
+                                .await;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
             let reused = preloaded.and_then(|preloaded| match preloaded.result {
                 Ok(decoded)
                     if preloaded.path == path
@@ -676,10 +724,6 @@ impl Spike {
         cx.notify();
     }
 
-    /// 上屏并写入缓存：`self.image` 与缓存持有同一个 `Arc`
-    ///
-    /// 纹理的回收责任从这里转到缓存：淘汰时才 `drop_image`，
-    /// 这正是「切回看过的图零成本」的前提。
     fn present(
         &mut self,
         path: PathBuf,
@@ -687,6 +731,56 @@ impl Spike {
         rotation: Rotation,
         tex_width: u32,
         texture: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scalable = meta.scalable();
+        self.present_with(
+            path, meta, rotation, tex_width, texture, scalable, window, cx,
+        );
+    }
+
+    /// 上屏启动占位：缩略图不是最终档位，`scalable=false` 保证等待期间不触发补档
+    fn present_thumb(
+        &mut self,
+        path: PathBuf,
+        meta: ImageMeta,
+        preview: Preview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::spike_log!(
+            "[SPIKE] placeholder {}x{} · {}",
+            preview.width(),
+            preview.height(),
+            folder::file_name(&path)
+        );
+        let tex_width = preview.width();
+        let texture = viewer::texture(preview);
+        self.present_with(
+            path,
+            meta,
+            Rotation::None,
+            tex_width,
+            texture,
+            false,
+            window,
+            cx,
+        );
+    }
+
+    /// 上屏并写入缓存：`self.image` 与缓存持有同一个 `Arc`
+    ///
+    /// 纹理的回收责任从这里转到缓存：淘汰时才 `drop_image`，
+    /// 这正是「切回看过的图零成本」的前提。
+    fn present_with(
+        &mut self,
+        path: PathBuf,
+        meta: ImageMeta,
+        rotation: Rotation,
+        tex_width: u32,
+        texture: Arc<RenderImage>,
+        scalable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -713,7 +807,7 @@ impl Spike {
             pixel_size: decode::display_size(&meta, rotation),
             tex_width,
             rotation,
-            scalable: meta.scalable(),
+            scalable,
         });
         if changed {
             // 换图后重新显示状态栏，并重置自动淡出计时

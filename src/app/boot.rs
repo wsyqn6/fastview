@@ -59,7 +59,7 @@ pub fn run() {
 
     // 首图解码从进程一开始就在独立线程跑，完整覆盖 gpui 的字体枚举、D3D 初始化与建窗；
     // 放在 application() 之后会让 40~70 ms 的解码落到首帧之后，白等一次。
-    let (preload_tx, preload_rx) = std::sync::mpsc::channel::<super::load::Preloaded>();
+    let (preload_tx, preload_rx) = std::sync::mpsc::channel::<super::load::PreloadMsg>();
     let preload_spec = initial_path.clone().filter(|path| {
         matches!(
             crate::folder::input_kind(path),
@@ -74,11 +74,7 @@ pub fn run() {
             "[SPIKE] preload started after {} ms",
             started_at.elapsed().as_millis()
         );
-        std::thread::spawn(move || {
-            let result =
-                super::load::decode_sync(path.clone(), need, crate::decode::Rotation::None, None);
-            let _ = tx.send(super::load::Preloaded { path, result });
-        });
+        std::thread::spawn(move || super::load::preload_task(path, need, tx));
     }
 
     // application() 构造 gpui 平台（WindowsPlatform / DirectWrite），

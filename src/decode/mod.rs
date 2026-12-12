@@ -227,6 +227,31 @@ pub fn target_width(need_px: u32, source_width: u32) -> u32 {
 /// 过采样超过这个倍数才值得再缩一次（缩放器开销随目标尺寸增长）
 const SHRINK_RATIO: f32 = 1.25;
 
+/// 占位缩略图的上限长边：内嵌缩略图常见 120~160 px，个别文件会到 1024
+pub const THUMB_SIDE: u32 = 512;
+
+/// 取内嵌缩略图作为启动占位；没有内嵌缩略图（或解不出来）返回 `None`
+///
+/// 这个结果只用于「先出个画面」，不进缓存、不参与补档；方向要与正式解码一致，
+/// 否则占位和真图会横竖颠倒。
+pub fn thumbnail(path: &Path, meta: &ImageMeta, max_side: u32) -> Option<Preview> {
+    #[cfg(windows)]
+    {
+        let (bgra, width, height) = wic::thumbnail(path, max_side)?;
+        let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+        Some(Preview {
+            buffer: normalize(buffer, meta.orientation),
+            denom: 1,
+            backend: "thumb",
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, meta, max_side);
+        None
+    }
+}
+
 /// Fit 模式下图片显示宽度对应的设备像素
 ///
 /// 选档必须以「图片在视口里的实际显示尺寸」为准：竖图在宽窗口、全屏、
@@ -580,6 +605,19 @@ mod tests {
         let preview = super::load_preview(&path, &meta, 300, Rotation::None).expect("解码");
         assert_eq!(preview.denom, 4);
         assert_eq!((preview.width(), preview.height()), (500, 300));
+    }
+
+    #[test]
+    fn thumbnail_missing_returns_none() {
+        let dir = crate::test_util::TempDir::new("thumb");
+        let path = dir.path().join("plain.jpg");
+        // image 写出的 JPEG 没有 APP1 缩略图，正好验证「没有就跳过」
+        image::RgbImage::from_pixel(320, 200, image::Rgb([7, 8, 9]))
+            .save(&path)
+            .expect("写出 JPEG");
+
+        let meta = super::probe(&path).expect("探测");
+        assert!(super::thumbnail(&path, &meta, super::THUMB_SIDE).is_none());
     }
 
     #[test]

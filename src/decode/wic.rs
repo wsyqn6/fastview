@@ -195,6 +195,58 @@ pub fn scale_bgra(
     }
 }
 
+/// 取内嵌缩略图（相机 JPEG 一般在 APP1 里存了一张 120~160 px 的小图）
+///
+/// 只解这一张小图，几毫秒就能出结果；没有内嵌缩略图的文件返回 `None`。
+/// 长边超过 `max_side` 时用缩放器等比缩小，避免把 1024 px 的缩略图整块上传。
+pub fn thumbnail(path: &Path, max_side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let opened = open(path).ok()?;
+
+    unsafe {
+        let thumbnail = opened.frame.GetThumbnail().ok()?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        thumbnail.GetSize(&mut width, &mut height).ok()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let converter: IWICFormatConverter = opened.factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &thumbnail,
+                &GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone,
+                None::<&IWICPalette>,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+
+        let scale = (max_side as f32 / width.max(height) as f32).min(1.0);
+        let (tw, th) = (
+            ((width as f32 * scale).round() as u32).max(1),
+            ((height as f32 * scale).round() as u32).max(1),
+        );
+        let source: IWICBitmapSource = if (tw, th) == (width, height) {
+            converter.cast().ok()?
+        } else {
+            let scaler: IWICBitmapScaler = opened.factory.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&converter, tw, th, WICBitmapInterpolationModeFant)
+                .ok()?;
+            scaler.cast().ok()?
+        };
+
+        let stride = tw * 4;
+        let mut buffer = vec![0u8; (stride * th) as usize];
+        source
+            .CopyPixels(std::ptr::null(), stride, &mut buffer)
+            .ok()?;
+        Some((buffer, tw, th))
+    }
+}
+
 unsafe fn scale_frame(
     factory: &IWICImagingFactory,
     frame: &IWICBitmapFrameDecode,
