@@ -2,7 +2,6 @@
 //!
 //! 所有解码都在后台执行，主线程只负责换纹理与回收过期纹理。
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,6 +40,17 @@ pub(super) struct Preloaded {
 pub(super) enum PreloadMsg {
     Thumb(PathBuf, ImageMeta, Preview),
     Done(Preloaded),
+}
+
+/// 预取的相对序号：按翻页方向排优先级
+///
+/// 连翻时第二张才是「下一张很有可能」，反向一张只用来兜底回头。
+fn prefetch_deltas(step: isize) -> Vec<isize> {
+    match step {
+        1 => vec![1, 2, -1],
+        -1 => vec![-1, -2, 1],
+        _ => vec![-1, 1],
+    }
 }
 
 /// 启动预解码线程入口：先送内嵌缩略图，再送正式预览
@@ -422,6 +432,7 @@ impl Spike {
         self.sharpen = None;
         self.sharpen_failed = None;
         self.sync_folder(&path, window, cx);
+        self.note_step_direction();
 
         let view = self.view_size(window);
         let viewport = (f32::from(view.width), f32::from(view.height));
@@ -823,6 +834,37 @@ impl Spike {
         cx.notify();
     }
 
+    /// 根据目录序号跳变推导翻页方向，供预取排优先级
+    ///
+    /// 环绕翻页时序号差值接近 ±n，按最短方向修正，否则「最后一张 → 第一张」
+    /// 会被误判成后退。
+    fn note_step_direction(&mut self) {
+        let Some(folder) = self.folder.as_ref() else {
+            return;
+        };
+        let (last_dir, last_index) = &self.last_index;
+        self.last_step = if last_dir.as_deref() == Some(folder.dir.as_path()) {
+            let n = folder.files.len() as isize;
+            let mut delta = folder.index as isize - *last_index as isize;
+            if n > 1 {
+                if delta > n / 2 {
+                    delta -= n;
+                } else if delta < -(n / 2) {
+                    delta += n;
+                }
+            }
+            // 只有相邻翻页才更新方向；缩略图跳转这类大跨度动作沿用上次方向
+            if delta.abs() == 1 {
+                delta
+            } else {
+                self.last_step
+            }
+        } else {
+            0
+        };
+        self.last_index = (Some(folder.dir.clone()), folder.index);
+    }
+
     /// 预取前后各一张，让连续翻页变成瞬时
     fn prefetch_neighbors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.folder.as_ref() else {
@@ -833,14 +875,22 @@ impl Spike {
         let scale_factor = window.scale_factor();
         let load_id = self.load_id;
 
-        // 目录只有两张图时前后邻居重合，必须去重，否则同一张会被解两次
-        let targets: Vec<PathBuf> = [-1isize, 1]
-            .into_iter()
-            .filter_map(|delta| folder.peek(delta).map(|path| path.to_path_buf()))
-            .filter(|path| !self.cache.contains(path) && !self.prefetching.contains(path))
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        // 顺序即解码优先级：先解用户最可能看的那张，反向只留一张兜底
+        let mut targets: Vec<PathBuf> = Vec::new();
+        for delta in prefetch_deltas(self.last_step) {
+            let Some(path) = folder.peek(delta) else {
+                continue;
+            };
+            let path = path.to_path_buf();
+            // 目录很小时多个序号会指向同一张，去重避免重复解码
+            if self.cache.contains(&path)
+                || self.prefetching.contains(&path)
+                || targets.contains(&path)
+            {
+                continue;
+            }
+            targets.push(path);
+        }
         if targets.is_empty() {
             return;
         }
@@ -1064,5 +1114,19 @@ impl Spike {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefetch_deltas;
+
+    #[test]
+    fn prefetch_follows_page_direction() {
+        // 连翻下一页：下一张、第二张，反向前一张兜底
+        assert_eq!(prefetch_deltas(1), vec![1, 2, -1]);
+        assert_eq!(prefetch_deltas(-1), vec![-1, -2, 1]);
+        // 首次打开没有方向信息，只补前后各一张
+        assert_eq!(prefetch_deltas(0), vec![-1, 1]);
     }
 }

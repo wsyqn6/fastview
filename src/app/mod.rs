@@ -91,6 +91,10 @@ pub struct Spike {
     sharpen_wake: bool,
     /// 同目录图片列表：翻页与缩略图条共用
     folder: Option<folder::Folder>,
+    /// 最近一次翻页方向（+1 下一张、-1 上一张、0 首次），供预取排优先级
+    last_step: isize,
+    /// 上次上屏时的目录与序号，用来推导翻页方向
+    last_index: (Option<PathBuf>, usize),
     /// 当前 zip 的临时解压目录；切换来源时自动清理
     archive: Option<archive::Archive>,
     /// 窗口跟随图片：用户改过窗口尺寸后本会话停用
@@ -207,6 +211,8 @@ impl Spike {
             sharpen_since: Instant::now(),
             sharpen_wake: false,
             folder: None,
+            last_step: 0,
+            last_index: (None, 0),
             archive: None,
             window_fit_enabled: auto_window_size,
             last_auto_size: None,
