@@ -106,10 +106,13 @@ pub fn display_size(meta: &ImageMeta, rotation: Rotation) -> (u32, u32) {
 }
 
 /// 一张按需解码的预览图（BGRA，自上而下）
+///
+/// 纹理就是该档位的完整像素：尺寸由 `level` 唯一确定，不再按显示需求二次缩图，
+/// 因此「同一 need → 同一张纹理」，缓存与补档都不会在宽度上抖动。
 pub struct Preview {
     pub buffer: image::RgbaImage,
-    /// 解码时用的 1/2ⁿ 档位；纹理实际尺寸会被缩到显示尺寸，见 `width()`
-    pub denom: u32,
+    /// 有效档位：原图宽度 / 纹理宽度，恒为 1/2ⁿ
+    pub level: u32,
     pub backend: &'static str,
 }
 
@@ -279,17 +282,23 @@ fn codec_hint(path: &Path) -> String {
 /// 解一遍不划算（实测 2160px 源、need 1149px 时，1/2 档插值放大仅 6.4%）。
 pub const UPSAMPLE_TOLERANCE: f32 = 1.07;
 
-/// 选出仍能覆盖 `need_px` 的最大分频（分频越大解码越快）
-pub fn pick_denom(width: u32, need_px: u32) -> u32 {
+/// 选出仍能覆盖 `need_px` 的最大分频（1/2ⁿ，不设上限）
+///
+/// 与 `MAX_DENOM` 无关：超过 1/8 的档位由解码后再缩图得到（见 `load_preview`），
+/// 这样「需求 → 档位」是一个纯函数，纹理宽度只可能是原图宽的 1/2ⁿ。
+pub fn pick_level(width: u32, need_px: u32) -> u32 {
     let need = need_px.max(1) as f32;
-    let mut denom = MAX_DENOM;
-    while denom > 1 {
-        if (width / denom) as f32 * UPSAMPLE_TOLERANCE >= need {
-            return denom;
+    let width = width.max(1);
+    let mut level = 1u32;
+    while level < width {
+        let next = level * 2;
+        let next_width = width / next;
+        if next_width == 0 || (next_width as f32) * UPSAMPLE_TOLERANCE < need {
+            break;
         }
-        denom /= 2;
+        level = next;
     }
-    1
+    level
 }
 
 /// 目标纹理宽度：按 256 量化
@@ -321,7 +330,7 @@ pub fn thumbnail(path: &Path, meta: &ImageMeta, max_side: u32) -> Option<Preview
         let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Preview {
             buffer: normalize(buffer, meta.orientation),
-            denom: 1,
+            level: level_of(meta, Rotation::None, width),
             backend: "thumb",
         })
     }
@@ -356,9 +365,9 @@ pub fn fit_need_px(
 
 /// 按显示宽度对应的源尺寸选档（EXIF 与用户旋转都可能交换宽高）
 ///
-/// 能按视口缩放的方案（DCT / WIC 缩放器）优先贴合视口；
+/// 能按视口缩放的方案（DCT / WIC 缩放器）优先贴合需求；
 /// 两种方案都必须再叠加 atlas 上限，否则超长图会分配失败。
-pub fn pick_denom_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
+pub fn pick_level_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
     let atlas = atlas_denom(meta.storage);
     match meta.plan {
         // 非缩放格式：档位只由 atlas 上限决定，与视口无关
@@ -370,9 +379,26 @@ pub fn pick_denom_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32
             } else {
                 meta.storage.0
             };
-            pick_denom(source_width, need_px).max(atlas)
+            pick_level(source_width, need_px).max(atlas)
         }
     }
+}
+
+/// `need_px` 对应的目标纹理宽度（原图宽 / 档位）
+///
+/// 补档与「是否需要补档」都用它比较，保证两边口径完全一致。
+pub fn level_width(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
+    let (width, _) = display_size(meta, rotation);
+    (width / pick_level_for(meta, rotation, need_px)).max(1)
+}
+
+/// 反推一张纹理宽度属于哪个档位（缓存键用）
+///
+/// 纹理宽度恒为「原图宽 / 1/2ⁿ」，反推是精确的；占位缩略图这类非档位宽度
+/// 会落进最近的档位，但它不参与补档，不会造成误判。
+pub fn level_of(meta: &ImageMeta, rotation: Rotation, tex_width: u32) -> u32 {
+    let (width, _) = display_size(meta, rotation);
+    pick_level(width, tex_width.max(1))
 }
 
 /// 单边不超过 gpui atlas 上限的最小 1/2ⁿ 分频
@@ -386,7 +412,8 @@ fn atlas_denom((w, h): (u32, u32)) -> u32 {
 
 /// 按目标宽度解码一张预览
 ///
-/// `need_px` 是希望覆盖的设备像素宽度；实际分辨率会吸附到 WIC 支持的分频。
+/// `need_px` 是希望覆盖的设备像素宽度；实际纹理尺寸吸附到 1/2ⁿ 档位，
+/// 只有超长图被 atlas 顶到 1/8 之后还有更小需求时，才在解码后再缩图。
 pub fn load_preview(
     path: &Path,
     meta: &ImageMeta,
@@ -394,10 +421,11 @@ pub fn load_preview(
     rotation: Rotation,
 ) -> Result<Preview, String> {
     let (sw, sh) = meta.storage;
-    // 选档用原始需求（不量化）：量化会把临界档往上顶一档，白解一次
-    let denom = pick_denom_for(meta, rotation, need_px);
-    let tw = (sw / denom).max(1);
-    let th = (sh / denom).max(1);
+    let level = pick_level_for(meta, rotation, need_px);
+    // WIC 的 DCT 缩放最多 1/8，更小的档位由缩图补上
+    let decode_level = level.min(MAX_DENOM);
+    let tw = (sw / decode_level).max(1);
+    let th = (sh / decode_level).max(1);
 
     // 按方案选后端：Whole 直接全解码，省掉一次注定失败的 COM 初始化
     #[cfg(windows)]
@@ -427,33 +455,31 @@ pub fn load_preview(
         Rotation::Cw180 => image::imageops::rotate180(&buffer),
         Rotation::Cw270 => image::imageops::rotate270(&buffer),
     };
-    // 1/2ⁿ 只能按「不小于显示尺寸」吸附，常留下 1.3~2.4 倍过采样；
-    // 缩到显示尺寸后纹理与上传都按实际像素算，画质也优于 GPU 一次双线性降采样。
-    let buffer = if meta.scalable() {
-        shrink_to_need(buffer, need_px)
+    let buffer = if level > decode_level {
+        shrink_by(buffer, level / decode_level)
     } else {
         buffer
     };
     Ok(Preview {
         buffer,
-        denom,
+        level,
         backend,
     })
 }
 
-/// 过采样明显时缩到「256 对齐的需求宽度」；`Whole` 方案纹理只有一份，不再降采样
-fn shrink_to_need(buffer: image::RgbaImage, need_px: u32) -> image::RgbaImage {
+/// 按整数倍缩小（只在 atlas 顶住档位、需求仍更小时用）
+fn shrink_by(buffer: image::RgbaImage, factor: u32) -> image::RgbaImage {
     let (width, height) = (buffer.width(), buffer.height());
-    // 缓存键就是纹理宽度：缩到 256 对齐的宽度，窗口小幅变化才能复用同一张
-    let need = target_width(need_px, width).max(1);
-    if width as f32 <= need as f32 * SHRINK_RATIO {
+    let factor = factor.max(1);
+    let target_w = (width / factor).max(1);
+    let target_h = (height / factor).max(1);
+    if target_w >= width || target_h >= height {
         return buffer;
     }
 
-    let target_h = ((need as f32 * height as f32 / width as f32).round() as u32).max(1);
     #[cfg(windows)]
     if let Ok((data, scaled_w, scaled_h)) =
-        wic::scale_bgra(buffer.as_raw(), width, height, need, target_h)
+        wic::scale_bgra(buffer.as_raw(), width, height, target_w, target_h)
         && let Some(scaled) = image::RgbaImage::from_raw(scaled_w, scaled_h, data)
     {
         return scaled;
@@ -462,7 +488,7 @@ fn shrink_to_need(buffer: image::RgbaImage, need_px: u32) -> image::RgbaImage {
     // 非 Windows 或缩放失败：退回 image 的重采样（慢但结果正确）
     image::imageops::resize(
         &buffer,
-        need,
+        target_w,
         target_h,
         image::imageops::FilterType::Triangle,
     )
@@ -498,30 +524,48 @@ fn normalize(buffer: image::RgbaImage, orientation: Orientation) -> image::RgbaI
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageMeta, Rotation, ScalePlan, pick_denom, pick_denom_for};
+    use super::{ImageMeta, Rotation, ScalePlan, level_width, pick_level, pick_level_for};
 
     #[test]
-    fn picks_largest_denom_covering_viewport() {
-        assert_eq!(pick_denom(8000, 1440), 4);
-        assert_eq!(pick_denom(3840, 1440), 2);
-        assert_eq!(pick_denom(4000, 1440), 2);
+    fn picks_largest_level_covering_viewport() {
+        assert_eq!(pick_level(8000, 1440), 4);
+        assert_eq!(pick_level(3840, 1440), 2);
+        assert_eq!(pick_level(4000, 1440), 2);
     }
 
     #[test]
-    fn tolerance_avoids_denom_jump() {
+    fn tolerance_avoids_level_jump() {
         // 实测：1928px 需求只比 1/2 档的 1920 多 8px，不值得为此解全图
-        assert_eq!(pick_denom(3840, 1928), 2);
+        assert_eq!(pick_level(3840, 1928), 2);
         // 旋转 90° 后源宽 2160，need 1149：1/2 档放大 6.4%，落在 7% 容差内
-        assert_eq!(pick_denom(2160, 1149), 2);
+        assert_eq!(pick_level(2160, 1149), 2);
         // 超出 7% 容差则必须升档
-        assert_eq!(pick_denom(3840, 2100), 1);
-        assert_eq!(pick_denom(2160, 1200), 1);
+        assert_eq!(pick_level(3840, 2100), 1);
+        assert_eq!(pick_level(2160, 1200), 1);
     }
 
     #[test]
     fn full_size_when_zoomed_in() {
-        assert_eq!(pick_denom(3840, 3840), 1);
-        assert_eq!(pick_denom(3840, 9999), 1);
+        assert_eq!(pick_level(3840, 3840), 1);
+        assert_eq!(pick_level(3840, 9999), 1);
+    }
+
+    #[test]
+    fn small_need_drops_below_eighth() {
+        // 需求极小时档位继续翻倍（解码端仍只到 1/8，剩下的靠缩图）
+        assert_eq!(pick_level(20000, 300), 64);
+        assert_eq!(
+            level_width(&panorama(20000, 2000), Rotation::None, 300),
+            312
+        );
+    }
+
+    fn panorama(width: u32, height: u32) -> ImageMeta {
+        ImageMeta {
+            storage: (width, height),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: ScalePlan::Dct,
+        }
     }
 
     #[test]
@@ -549,8 +593,8 @@ mod tests {
             orientation: image::metadata::Orientation::NoTransforms,
             plan: ScalePlan::Dct,
         };
-        assert_eq!(pick_denom_for(&meta, Rotation::None, 1000), 4);
-        assert_eq!(pick_denom_for(&meta, Rotation::Cw90, 1000), 2);
+        assert_eq!(pick_level_for(&meta, Rotation::None, 1000), 4);
+        assert_eq!(pick_level_for(&meta, Rotation::Cw90, 1000), 2);
     }
 
     #[test]
@@ -562,8 +606,8 @@ mod tests {
         };
         // 非缩放格式：视口多小都全解码，不触发多级补档
         assert!(!meta.scalable());
-        assert_eq!(pick_denom_for(&meta, Rotation::None, 200), 1);
-        assert_eq!(pick_denom_for(&meta, Rotation::Cw90, 4000), 1);
+        assert_eq!(pick_level_for(&meta, Rotation::None, 200), 1);
+        assert_eq!(pick_level_for(&meta, Rotation::Cw90, 4000), 1);
     }
 
     #[test]
@@ -574,7 +618,7 @@ mod tests {
             plan: ScalePlan::Whole,
         };
         // 20000 超过 atlas 上限，必须降到 1/2 才能上传
-        assert_eq!(pick_denom_for(&meta, Rotation::None, 200), 2);
+        assert_eq!(pick_level_for(&meta, Rotation::None, 200), 2);
     }
 
     #[test]
@@ -584,19 +628,19 @@ mod tests {
             orientation: image::metadata::Orientation::NoTransforms,
             plan: ScalePlan::WicScaler,
         };
-        // 缩放器只省纹理：视口小就选大 denom，放大后可再补档
+        // 缩放器只省纹理：视口小就选大档位，放大后可再补档
         assert!(meta.scalable());
-        assert_eq!(pick_denom_for(&meta, Rotation::None, 1000), 4);
+        assert_eq!(pick_level_for(&meta, Rotation::None, 1000), 4);
 
-        // 超长图放大到原始尺寸时，atlas 上限仍把 denom 抬到 2
+        // 超长图放大到原始尺寸时，atlas 上限仍把档位抬到 2
         let panorama = ImageMeta {
             storage: (20000, 2000),
             orientation: image::metadata::Orientation::NoTransforms,
             plan: ScalePlan::WicScaler,
         };
-        assert_eq!(pick_denom_for(&panorama, Rotation::None, 20000), 2);
-        // 视口更小时继续降档，不受 atlas 限制
-        assert_eq!(pick_denom_for(&panorama, Rotation::None, 200), 8);
+        assert_eq!(pick_level_for(&panorama, Rotation::None, 20000), 2);
+        // 视口更小时继续降档，不受 atlas 限制（1/8 之后由缩图补）
+        assert_eq!(pick_level_for(&panorama, Rotation::None, 200), 64);
     }
 
     #[test]
@@ -606,7 +650,7 @@ mod tests {
             orientation: image::metadata::Orientation::NoTransforms,
             plan: ScalePlan::Dct,
         };
-        assert_eq!(pick_denom_for(&meta, Rotation::None, 20000), 2);
+        assert_eq!(pick_level_for(&meta, Rotation::None, 20000), 2);
     }
 
     #[test]
@@ -668,23 +712,27 @@ mod tests {
     }
 
     #[test]
-    fn preview_is_shrunk_to_target_width() {
-        let dir = crate::test_util::TempDir::new("shrink");
+    fn preview_is_exact_level_texture() {
+        let dir = crate::test_util::TempDir::new("level");
         let path = dir.path().join("wide.jpg");
         image::RgbImage::from_pixel(2000, 1200, image::Rgb([10, 20, 30]))
             .save(&path)
             .expect("写出 JPEG");
 
         let meta = super::probe(&path).expect("探测");
-        // 需要 700：1/2 档 1000 px 过采样 1.43 倍，缩到 256 对齐的 768
+        // 需要 700：1/2 档 1000 px 覆盖需求，纹理就是该档位本身，不做二次缩图
         let preview = super::load_preview(&path, &meta, 700, Rotation::None).expect("解码");
-        assert_eq!(preview.denom, 2);
-        assert_eq!((preview.width(), preview.height()), (768, 461));
+        assert_eq!(preview.level, 2);
+        assert_eq!((preview.width(), preview.height()), (1000, 600));
 
-        // 需要 300：1/4 档 500 px 已是能覆盖的最小档，量化目标 512 反而要放大，保持原样
+        // 需要 300：1/4 档 500 px 覆盖需求
         let preview = super::load_preview(&path, &meta, 300, Rotation::None).expect("解码");
-        assert_eq!(preview.denom, 4);
+        assert_eq!(preview.level, 4);
         assert_eq!((preview.width(), preview.height()), (500, 300));
+
+        // 同一个需要解两次必须得到同一尺寸纹理（缓存键因此确定）
+        let again = super::load_preview(&path, &meta, 700, Rotation::None).expect("解码");
+        assert_eq!((again.width(), again.height()), (1000, 600));
     }
 
     #[test]

@@ -18,9 +18,6 @@ use crate::text::TextKey;
 use crate::win;
 use crate::{folder, viewer};
 
-/// 缩放停下多久后才补清晰档；短于这个间隔的连续缩放不值得解一张全图
-const SHARPEN_SETTLE: Duration = Duration::from_millis(120);
-
 /// 等启动预解码的上限：正常一次解码就够，超过就当它失败，别再卡着首图
 const PRELOAD_WAIT: Duration = Duration::from_secs(3);
 
@@ -351,7 +348,7 @@ impl Spike {
         } = decoded;
         let name = folder::file_name(&path).to_string();
         let display = meta.display_size();
-        let denom = preview.denom;
+        let level = preview.level;
         let backend = preview.backend;
         let tex_size = (preview.width(), preview.height());
         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
@@ -380,7 +377,7 @@ impl Spike {
         self.log_first_image(source);
         self.maybe_fit_window(fit_window, window, cx);
         crate::spike_log!(
-            "[SPIKE] {name} → {}x{} decode 1/{denom} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB{} · {source}",
+            "[SPIKE] {name} → {}x{} level 1/{level} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB{} · {source}",
             display.0,
             display.1,
             elapsed.as_millis(),
@@ -1093,10 +1090,13 @@ impl Spike {
         .detach();
     }
 
-    /// 当前档位不足以覆盖显示尺寸时，补一张更清晰的
+    /// 当前档位不足以覆盖显示尺寸时补到目标档位
     ///
     /// 触发点在 `render`：窗口缩放、全屏、模式切换、滚轮缩放都会反映到 `scale()` 上，
     /// 不必在每个入口分别调用。`sharpen` 记录正在解的档位，避免重复提交。
+    ///
+    /// 目标宽度取「档位宽度」（原图宽 / 1/2ⁿ），所以同一 need 永远对应同一张纹理：
+    /// 档位只有 4 级、每次触发必然翻倍，不需要防抖，也不会出现同档重复解码。
     pub(super) fn schedule_sharpen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(image) = self.image.as_ref() else {
             return;
@@ -1108,41 +1108,15 @@ impl Spike {
             .max(1.0) as u32;
 
         if !image.needs_sharper(need_px) {
-            self.sharpen_need = None;
+            self.maybe_downgrade(need_px, window, cx);
             return;
         }
         let path = image.path.clone();
         let rotation = image.rotation;
+        let want = image.target_width(need_px);
 
-        // 防抖：滚轮缩放时 need 每帧都在变，立刻补档会沿路连开十几个全解码
-        // （实测 13 个并发、峰值 RSS 1.8 GB）。need 稳定满 SHARPEN_SETTLE 才开工。
-        if self.sharpen_need.as_ref() != Some(&(path.clone(), need_px)) {
-            self.sharpen_need = Some((path.clone(), need_px));
-            self.sharpen_since = Instant::now();
-        }
-        let elapsed = self.sharpen_since.elapsed();
-        if elapsed < SHARPEN_SETTLE {
-            // 缩放已经停下就不会再有帧：排一次重绘把补档接上
-            if !self.sharpen_wake {
-                self.sharpen_wake = true;
-                let wait = SHARPEN_SETTLE - elapsed + Duration::from_millis(8);
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    this.update(cx, |this, cx| {
-                        this.sharpen_wake = false;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-            return;
-        }
-
-        // 目标宽度取原始需求（量化只用于缩图目标，否则临界档会白跳一档）
-        let want = need_px.min(image.pixel_size.0).max(1);
-        // 同一张图同一角度只跑一个补档：want 在缩放中不断变化，按 want 去重
-        // 会为每帧新开一个全解码，串行等待比并发解一堆更省内存
+        // 同一张图同一角度只跑一个补档：档位虽然只有几级，但连续缩放会连跨两级，
+        // 串行比并发解两张更省内存
         if self
             .sharpen
             .as_ref()
@@ -1150,11 +1124,11 @@ impl Spike {
         {
             return;
         }
-        let busy = |key: &Option<(PathBuf, Rotation, u32)>| {
-            key.as_ref()
-                .is_some_and(|(p, r, w)| p == &path && r == &rotation && *w == want)
-        };
-        if busy(&self.sharpen_failed) {
+        if self
+            .sharpen_failed
+            .as_ref()
+            .is_some_and(|(p, r, w)| p == &path && *r == rotation && *w == want)
+        {
             return;
         }
 
@@ -1164,7 +1138,7 @@ impl Spike {
         // 翻页往返时同档可能已缓存：命中直接换纹理，省掉后台全解码
         let known_meta = self.cache.meta(&path);
         if let Some(meta) = known_meta
-            && let Some((width, texture)) = self.cache.best_for(&path, rotation, want)
+            && let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px)
         {
             crate::spike_log!(
                 "[SPIKE] {} sharpen hit cache {width}px",
@@ -1224,13 +1198,13 @@ impl Spike {
                         ..
                     }) => {
                         let width = preview.width();
-                        let denom = preview.denom;
+                        let level = preview.level;
                         let tex_size = (preview.width(), preview.height());
                         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
                         let texture = viewer::texture(preview);
                         this.present(path, meta, rotation, width, texture, window, cx);
                         crate::spike_log!(
-                            "[SPIKE] sharpened to {width}px (decode 1/{denom}) in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
+                            "[SPIKE] sharpened to {width}px (level 1/{level}) in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
                             elapsed.as_millis(),
                             tex_size.0,
                             tex_size.1,
@@ -1247,6 +1221,40 @@ impl Spike {
             .ok();
         })
         .detach();
+    }
+
+    /// 缩到明显小于当前档位时，换回缓存里更小的一档
+    ///
+    /// 只换纹理、绝不解码：小档通常是 fit 时解出来的那一张，换回来能减轻 GPU
+    /// 缩小、并让大纹理有机会被 LRU 淘汰。两侧各留 7% 死区（升档用
+    /// `needs_sharper`，降档要求 need 低于当前宽度 1/1.07），边界不会来回切。
+    fn maybe_downgrade(&mut self, need_px: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(image) = self.image.as_ref() else {
+            return;
+        };
+        if !image.scalable || image.animation.is_some() {
+            return;
+        }
+        let current = image.tex_width;
+        if (need_px as f32) * crate::decode::UPSAMPLE_TOLERANCE >= current as f32 {
+            return;
+        }
+        let path = image.path.clone();
+        let rotation = image.rotation;
+        let Some(meta) = self.cache.meta(&path) else {
+            return;
+        };
+        let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px) else {
+            return;
+        };
+        if width >= current {
+            return;
+        }
+        crate::spike_log!(
+            "[SPIKE] {} downgraded to {width}px (need {need_px}px)",
+            folder::file_name(&path)
+        );
+        self.present_cached(path, meta, rotation, width, texture, window, cx);
     }
 }
 

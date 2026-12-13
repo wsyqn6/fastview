@@ -62,15 +62,19 @@ impl LoadedImage {
         crate::folder::file_name(&self.path)
     }
 
-    /// 当前纹理是否已不足以覆盖 `need_px`（需要补更清晰的一档）
+    /// 当前需求对应的目标纹理宽度（该档位的原图宽度，恒为原图宽 / 1/2ⁿ）
+    pub fn target_width(&self, need_px: u32) -> u32 {
+        crate::decode::level_width(&self.meta, self.rotation, need_px)
+    }
+
+    /// 当前纹理是否还差一档（需要补更清晰的档位）
+    ///
+    /// 判据是「目标档位宽度至少翻倍」：档位为 1/2ⁿ，够用时目标宽度等于或小于
+    /// 当前宽度，该补时则正好翻倍，因此不存在中间态，也不会反复微调。用翻倍
+    /// 而不是严格大于，还能挡住解码器少还 1~2 px 时的死循环。
     pub fn needs_sharper(&self, need_px: u32) -> bool {
-        // 非缩放格式一次解到全尺寸（或 atlas 上限），再补档只会重复全解码
-        if !self.scalable || self.tex_width >= self.pixel_size.0 {
-            return false;
-        }
-        // need 会随放大超过原图宽度（原图 1:1 以上），此时已经没有更大的一档，
-        // 不设上限会每帧都判定「还差一点」并反复命中缓存（实测刷屏不止）
-        (self.tex_width as f32 * crate::decode::UPSAMPLE_TOLERANCE) < need_px.max(1) as f32
+        // 非缩放格式、占位缩略图、动图一次到位，不参与补档
+        self.scalable && self.target_width(need_px) >= self.tex_width.saturating_mul(2)
     }
 }
 
@@ -306,7 +310,50 @@ impl ViewState {
 
 #[cfg(test)]
 mod tests {
-    use super::{ViewMode, ViewState, point, px, size};
+    use super::{LoadedImage, ViewMode, ViewState, point, px, size};
+
+    /// 造一张已上屏的图：4000 宽的 JPEG，纹理按给定档位宽度
+    fn loaded(tex_width: u32) -> LoadedImage {
+        let side = tex_width.max(1);
+        let buffer = image::RgbaImage::from_pixel(side, side, image::Rgba([0, 0, 0, 255]));
+        LoadedImage {
+            path: std::path::PathBuf::from("a.jpg"),
+            image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buffer)])),
+            meta: crate::decode::ImageMeta {
+                storage: (4000, 3000),
+                orientation: image::metadata::Orientation::NoTransforms,
+                plan: crate::decode::ScalePlan::Dct,
+            },
+            pixel_size: (4000, 3000),
+            tex_width,
+            rotation: crate::decode::Rotation::None,
+            scalable: true,
+            animation: None,
+        }
+    }
+
+    #[test]
+    fn sharpen_only_when_target_doubles() {
+        // 1/4 档纹理（1000px）覆盖 1000 需求：不补
+        let image = loaded(1000);
+        assert_eq!(image.target_width(1000), 1000);
+        assert!(!image.needs_sharper(1000));
+        // 需求越过 7% 容差（1000 × 1.07 = 1070）：目标跳到 1/2 档，补
+        assert_eq!(image.target_width(1080), 2000);
+        assert!(image.needs_sharper(1080));
+        // 已经 1/1：无论怎么放大都没有更大的档
+        let full = loaded(4000);
+        assert!(!full.needs_sharper(4000));
+        assert!(!full.needs_sharper(12000));
+    }
+
+    #[test]
+    fn sharpen_tolerates_tiny_size_mismatch() {
+        // 解码器若少还几 px，不能因为「目标比当前大 1px」就反复重解
+        let image = loaded(999);
+        assert_eq!(image.target_width(1000), 1000);
+        assert!(!image.needs_sharper(1000));
+    }
 
     fn viewport() -> gpui::Size<gpui::Pixels> {
         size(px(400.0), px(400.0))

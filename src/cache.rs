@@ -17,13 +17,14 @@ use crate::decode::{ImageMeta, Rotation};
 /// 单张图缓存的所有档位
 struct Cached {
     meta: ImageMeta,
-    /// (用户旋转, 纹理宽度) -> 纹理；不同角度各存一份
+    /// (用户旋转, 档位) -> 纹理；档位 = 原图宽 / 纹理宽，恒为 1/2ⁿ
     levels: HashMap<(Rotation, u32), Level>,
     last_used: u64,
 }
 
 struct Level {
     texture: Arc<RenderImage>,
+    width: u32,
     bytes: usize,
 }
 
@@ -58,15 +59,15 @@ impl ImageCache {
         (self.bytes, self.budget, self.entries.len())
     }
 
-    /// 查指定宽度；命中会刷新 LRU
-    pub fn get(&mut self, path: &Path, rotation: Rotation, width: u32) -> Option<Arc<RenderImage>> {
+    /// 查指定档位；命中会刷新 LRU
+    pub fn get(&mut self, path: &Path, rotation: Rotation, level: u32) -> Option<Arc<RenderImage>> {
         self.tick += 1;
         let tick = self.tick;
         let cached = self.entries.get_mut(path)?;
         cached.last_used = tick;
         cached
             .levels
-            .get(&(rotation, width))
+            .get(&(rotation, level))
             .map(|level| Arc::clone(&level.texture))
     }
 
@@ -89,11 +90,11 @@ impl ImageCache {
         cached
             .levels
             .iter()
-            .filter(|((r, width), _)| {
-                *r == rotation && *width as f32 * crate::decode::UPSAMPLE_TOLERANCE >= need
+            .filter(|((r, _), level)| {
+                *r == rotation && level.width as f32 * crate::decode::UPSAMPLE_TOLERANCE >= need
             })
-            .min_by_key(|((_, width), _)| *width)
-            .map(|((_, width), level)| (*width, Arc::clone(&level.texture)))
+            .min_by_key(|(_, level)| level.width)
+            .map(|(_, level)| (level.width, Arc::clone(&level.texture)))
     }
 
     /// 写入一个档位，返回需要回收的纹理
@@ -105,13 +106,16 @@ impl ImageCache {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        width: u32,
+        tex_width: u32,
         texture: Arc<RenderImage>,
         keep: &Path,
     ) -> Vec<Arc<RenderImage>> {
         self.tick += 1;
 
         let bytes = texture_bytes(&texture);
+        let width = texture.size(0).width.0.max(0) as u32;
+        // 档位由纹理宽度反推，键因此天然去重：同一档位只会有一张纹理
+        let level = crate::decode::level_of(&meta, rotation, tex_width);
         let tick = self.tick;
         let cached = self.entries.entry(path).or_insert_with(|| Cached {
             meta,
@@ -139,10 +143,14 @@ impl ImageCache {
         }
 
         // 同档位替换：旧纹理也要交回去回收
-        if let Some(old) = cached
-            .levels
-            .insert((rotation, width), Level { texture, bytes })
-        {
+        if let Some(old) = cached.levels.insert(
+            (rotation, level),
+            Level {
+                texture,
+                width,
+                bytes,
+            },
+        ) {
             self.bytes = self.bytes.saturating_sub(old.bytes);
             dropped.push(old.texture);
         }
@@ -304,8 +312,8 @@ mod tests {
             texture(64, 64),
             &b,
         );
-        // 摸一下 a，让 b 变成最久未用
-        assert!(cache.get(&a, Rotation::None, 64).is_some());
+        // 摸一下 a（档位 1），让 b 变成最久未用
+        assert!(cache.get(&a, Rotation::None, 1).is_some());
 
         let dropped = cache.insert(
             c.clone(),
@@ -379,13 +387,10 @@ mod tests {
         let dropped = cache.insert(path.clone(), m, Rotation::Cw180, 32, texture(32, 32), &path);
 
         assert_eq!(dropped.len(), 1, "旧旋转角度需回收");
+        assert!(cache.get(&path, Rotation::None, 2).is_some(), "0° 基准保留");
+        assert!(cache.get(&path, Rotation::Cw90, 2).is_none(), "90° 被淘汰");
         assert!(
-            cache.get(&path, Rotation::None, 32).is_some(),
-            "0° 基准保留"
-        );
-        assert!(cache.get(&path, Rotation::Cw90, 32).is_none(), "90° 被淘汰");
-        assert!(
-            cache.get(&path, Rotation::Cw180, 32).is_some(),
+            cache.get(&path, Rotation::Cw180, 2).is_some(),
             "新角度在缓存"
         );
     }

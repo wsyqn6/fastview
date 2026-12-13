@@ -84,11 +84,6 @@ pub struct Spike {
     sharpen: Option<(PathBuf, decode::Rotation, u32)>,
     /// 补过但失败的档，避免每帧重试；旋转会清掉，允许新角度重试
     sharpen_failed: Option<(PathBuf, decode::Rotation, u32)>,
-    /// 补档防抖：need 连续稳定一段时间才开工（滚轮缩放时 need 每帧都在变）
-    sharpen_need: Option<(PathBuf, u32)>,
-    sharpen_since: Instant,
-    /// 已排了一个「防抖期满后重绘」的定时任务
-    sharpen_wake: bool,
     /// 同目录图片列表：翻页与缩略图条共用
     folder: Option<folder::Folder>,
     /// 最近一次翻页方向（+1 下一张、-1 上一张、0 首次），供预取排优先级
@@ -215,9 +210,6 @@ impl Spike {
             rotate_id: 0,
             sharpen: None,
             sharpen_failed: None,
-            sharpen_need: None,
-            sharpen_since: Instant::now(),
-            sharpen_wake: false,
             folder: None,
             last_step: 0,
             last_index: (None, 0),
