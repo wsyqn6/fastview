@@ -29,7 +29,23 @@ impl Spike {
             .bg(palette.content_bg)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // 双击在「适应」与「100%」间切换（小图切「填充」）
+                    if event.click_count == 2 && this.image.is_some() {
+                        let view = this.view_size(window);
+                        let base = this.base_size(window);
+                        let chrome = if this.chrome_hidden(window) {
+                            0.0
+                        } else {
+                            TITLEBAR_HEIGHT
+                        };
+                        let cursor = event.position - point(px(0.0), px(chrome));
+                        this.view.toggle_fit_original(cursor, view, base);
+                        this.drag_last = None;
+                        this.touch_status(cx);
+                        cx.notify();
+                        return;
+                    }
                     this.drag_last = Some(event.position);
                 }),
             )

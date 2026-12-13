@@ -176,6 +176,33 @@ impl ViewState {
         self.clamp_offset(view, base);
     }
 
+    /// 双击切换：「适应」⇄「100%」，以光标为锚点
+    ///
+    /// 小图在适应模式下本来就是 100%（`Fit` 不放大），此时改切「填充」，
+    /// 保证双击总有可见反馈；放大状态一律回到适应。
+    pub fn toggle_fit_original(
+        &mut self,
+        cursor: Point<Pixels>,
+        view: Size<Pixels>,
+        base: Size<Pixels>,
+    ) {
+        if self.mode != ViewMode::Fit {
+            self.set_mode(ViewMode::Fit, view, base);
+            return;
+        }
+        let old = self.scale(view, base);
+        if old >= 1.0 - f32::EPSILON {
+            self.set_mode(ViewMode::Fill, view, base);
+            return;
+        }
+        // 光标下的图片点保持不动，直接放大到 1:1
+        self.zoom_at(1.0 / old, cursor, view, base);
+        // 图太大、1:1 触到缩放上限时留在 Manual，避免语义与实际比例不符
+        if (self.zoom - 1.0).abs() <= 1e-3 {
+            self.mode = ViewMode::Original;
+        }
+    }
+
     /// 把图片中的某个点移到视口中心（minimap 点击 / 拖动用）
     pub fn center_on(&mut self, target: Point<Pixels>, view: Size<Pixels>, base: Size<Pixels>) {
         let scale = self.scale(view, base);
@@ -272,6 +299,44 @@ mod tests {
         let view = ViewState::default();
         let small = size(px(100.0), px(100.0));
         assert_eq!(view.scale(viewport(), small), 1.0);
+    }
+
+    #[test]
+    fn double_click_toggles_fit_and_original() {
+        let mut view = ViewState::default();
+        let vp = viewport();
+        let img = large_image();
+        // 适应：1000px 图装进 400px 视口
+        assert!((view.scale(vp, img) - 0.4).abs() < 1e-4);
+
+        // 双击右下角 → 100%，光标下的图片点保持不动
+        view.toggle_fit_original(point(px(400.0), px(400.0)), vp, img);
+        assert_eq!(view.mode, ViewMode::Original);
+        assert!((view.scale(vp, img) - 1.0).abs() < 1e-4);
+        let bounds = view.image_bounds(vp, img);
+        let px_x: f32 = (point(px(400.0), px(400.0)).x - bounds.origin.x).into();
+        assert!((px_x - 1000.0).abs() < 0.5, "光标应仍指向图片右边界");
+
+        // 再双击 → 回到适应且复位平移
+        view.toggle_fit_original(point(px(400.0), px(400.0)), vp, img);
+        assert_eq!(view.mode, ViewMode::Fit);
+        let (x, y): (f32, f32) = (view.offset.x.into(), view.offset.y.into());
+        assert_eq!((x, y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn double_click_on_small_image_toggles_fill() {
+        let mut view = ViewState::default();
+        let small = size(px(100.0), px(100.0));
+        // 小图适应后已是 100%，双击改为填充才有反馈
+        assert_eq!(view.scale(viewport(), small), 1.0);
+
+        view.toggle_fit_original(point(px(200.0), px(200.0)), viewport(), small);
+        assert_eq!(view.mode, ViewMode::Fill);
+        assert!((view.scale(viewport(), small) - 4.0).abs() < 1e-4);
+
+        view.toggle_fit_original(point(px(200.0), px(200.0)), viewport(), small);
+        assert_eq!(view.mode, ViewMode::Fit);
     }
 
     #[test]

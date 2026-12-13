@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 双击在「适应」与「100%」间切换，光标下的点保持不动；小图（适应即 100%）改为切「填充」，避免双击无反应
 - 启动占位改为按时序判断：正式结果未就绪时才先上 EXIF 内嵌缩略图（120~160 px，<10 ms），不再依赖像素阈值——常见尺寸图片不会闪一次糊图
 
 ### Changed
