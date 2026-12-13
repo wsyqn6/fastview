@@ -10,7 +10,9 @@ mod fallback;
 mod wic;
 
 use std::path::Path;
+use std::time::Duration;
 
+use image::AnimationDecoder;
 use image::metadata::Orientation;
 
 /// WIC 支持的最大分频；JPEG 的 DCT 缩放只能是 1/2ⁿ
@@ -109,6 +111,84 @@ pub struct Preview {
     /// 解码时用的 1/2ⁿ 档位；纹理实际尺寸会被缩到显示尺寸，见 `width()`
     pub denom: u32,
     pub backend: &'static str,
+}
+
+/// 动图一帧：已交换成 BGRA，可直接进纹理
+pub struct AnimationFrame {
+    pub buffer: image::RgbaImage,
+    pub delay: Duration,
+}
+
+/// 低于这个延时的帧按 100 ms 处理（GIF 里常见 0~10 ms 的坏帧）
+const MIN_FRAME_DELAY_MS: u32 = 20;
+const DEFAULT_FRAME_DELAY: Duration = Duration::from_millis(100);
+/// 帧数与总字节上限：超出的截断成短循环，避免超大 GIF 吃掉整块内存
+const MAX_ANIM_FRAMES: usize = 240;
+const MAX_ANIM_BYTES: usize = 48 * 1024 * 1024;
+
+/// 该文件是否可能有多帧（目前只认 GIF）
+pub fn is_animated(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+}
+
+/// 解出全部帧并缩到显示宽度；单帧图或解不出来时返回 `None`，按静态图处理
+pub fn animation(path: &Path, need_px: u32) -> Option<Vec<AnimationFrame>> {
+    let file = std::fs::File::open(path).ok()?;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).ok()?;
+
+    let mut frames = Vec::new();
+    let mut bytes = 0usize;
+    for frame in decoder.into_frames() {
+        let Ok(frame) = frame else {
+            break;
+        };
+        let delay = frame_delay(frame.delay());
+        let mut buffer = frame.into_buffer();
+        // gpui 的 RenderImage 吃 BGRA
+        for pixel in buffer.as_mut().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let buffer = shrink_frame(buffer, need_px);
+        bytes += buffer.as_raw().len();
+        frames.push(AnimationFrame { buffer, delay });
+        if frames.len() >= MAX_ANIM_FRAMES || bytes >= MAX_ANIM_BYTES {
+            break;
+        }
+    }
+    (frames.len() >= 2).then_some(frames)
+}
+
+/// GIF 延时以 10 ms 为单位；0 与极小值按 100 ms 兜底，否则动画会闪成一片
+fn frame_delay(delay: image::Delay) -> Duration {
+    let (num, den) = delay.numer_denom_ms();
+    if den == 0 {
+        return DEFAULT_FRAME_DELAY;
+    }
+    let ms = num / den;
+    if ms < MIN_FRAME_DELAY_MS {
+        DEFAULT_FRAME_DELAY
+    } else {
+        Duration::from_millis(ms as u64)
+    }
+}
+
+/// 帧宽超过需求 25% 以上时用 WIC 缩放；GIF 帧通常够小，只有大尺寸才走这里
+fn shrink_frame(buffer: image::RgbaImage, need_px: u32) -> image::RgbaImage {
+    let (width, height) = (buffer.width(), buffer.height());
+    let target = target_width(need_px, width);
+    if target >= width || (width as f32) <= target as f32 * SHRINK_RATIO {
+        return buffer;
+    }
+    let th = ((height as f64 * target as f64 / width as f64).round() as u32).max(1);
+    #[cfg(windows)]
+    if let Ok((data, w, h)) = wic::scale_bgra(buffer.as_raw(), width, height, target, th)
+        && let Some(out) = image::RgbaImage::from_raw(w, h, data)
+    {
+        return out;
+    }
+    buffer
 }
 
 impl Preview {
@@ -618,6 +698,71 @@ mod tests {
 
         let meta = super::probe(&path).expect("探测");
         assert!(super::thumbnail(&path, &meta, super::THUMB_SIDE).is_none());
+    }
+
+    /// 用 image 自带的 GIF 编码器造样本，验证帧解析与通道交换
+    fn write_gif(path: &std::path::Path, frames: usize, delay_ms: u32) {
+        let file = std::fs::File::create(path).expect("创建 GIF");
+        let mut encoder = image::codecs::gif::GifEncoder::new(std::io::BufWriter::new(file));
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .expect("设置循环");
+        for i in 0..frames {
+            let pixel = image::Rgba([(i * 40) as u8, 10, 20, 255]);
+            let buffer = image::RgbaImage::from_pixel(32, 24, pixel);
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    buffer,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay_ms, 1),
+                ))
+                .expect("写入帧");
+        }
+    }
+
+    #[test]
+    fn animated_gif_becomes_frames() {
+        let dir = crate::test_util::TempDir::new("gif");
+        let path = dir.path().join("anim.gif");
+        write_gif(&path, 3, 50);
+
+        assert!(super::is_animated(&path));
+        let frames = super::animation(&path, 100).expect("应识别为动图");
+        assert_eq!(frames.len(), 3);
+        assert_eq!(
+            (frames[0].buffer.width(), frames[0].buffer.height()),
+            (32, 24)
+        );
+        assert_eq!(frames[0].delay, std::time::Duration::from_millis(50));
+        // 帧颜色是 RGBA，进纹理前必须换成 BGRA
+        assert_eq!(frames[1].buffer.get_pixel(0, 0).0, [20, 10, 40, 255]);
+    }
+
+    #[test]
+    fn single_frame_gif_stays_static() {
+        let dir = crate::test_util::TempDir::new("gif1");
+        let path = dir.path().join("still.gif");
+        write_gif(&path, 1, 50);
+        assert!(super::animation(&path, 100).is_none());
+    }
+
+    #[test]
+    fn tiny_delays_fall_back_to_default() {
+        use std::time::Duration;
+        // 0 与 10 ms 的帧按 100 ms 显示，否则动画会闪成一片
+        assert_eq!(
+            super::frame_delay(image::Delay::from_numer_denom_ms(0, 1)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            super::frame_delay(image::Delay::from_numer_denom_ms(10, 1)),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            super::frame_delay(image::Delay::from_numer_denom_ms(30, 1)),
+            Duration::from_millis(30)
+        );
     }
 
     #[test]

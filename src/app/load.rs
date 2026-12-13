@@ -28,6 +28,8 @@ const PRELOAD_WAIT: Duration = Duration::from_secs(3);
 pub(super) struct Decoded {
     pub(super) meta: ImageMeta,
     pub(super) preview: Preview,
+    /// 动图帧序列（仅 GIF 多帧、且未旋转时有）
+    pub(super) animation: Option<Vec<decode::AnimationFrame>>,
     pub(super) elapsed: Duration,
 }
 /// 启动阶段提前解码的首图结果；窗口就绪后按路径与纹理尺寸匹配复用
@@ -75,12 +77,17 @@ pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sende
     }
 
     let need_px = need.resolve(&meta, Rotation::None);
-    let result =
-        decode::load_preview(&path, &meta, need_px, Rotation::None).map(|preview| Decoded {
+    let result = decode::load_preview(&path, &meta, need_px, Rotation::None).map(|preview| {
+        let animation = decode::is_animated(&path)
+            .then(|| decode::animation(&path, need_px))
+            .flatten();
+        Decoded {
             meta,
             preview,
+            animation,
             elapsed: started.elapsed(),
-        });
+        }
+    });
     let _ = tx.send(PreloadMsg::Done(Preloaded { path, result }));
 }
 
@@ -141,9 +148,14 @@ pub(super) fn decode_sync(
     };
     let need_px = need.resolve(&meta, rotation);
     let preview = decode::load_preview(&path, &meta, need_px, rotation)?;
+    // 旋转后只转当前帧（动画帧不会跟着转），此时按静态图处理
+    let animation = (rotation == Rotation::None && decode::is_animated(&path))
+        .then(|| decode::animation(&path, need_px))
+        .flatten();
     Ok(Decoded {
         meta,
         preview,
+        animation,
         elapsed: started.elapsed(),
     })
 }
@@ -334,6 +346,7 @@ impl Spike {
         let Decoded {
             meta,
             preview,
+            animation,
             elapsed,
         } = decoded;
         let name = folder::file_name(&path).to_string();
@@ -347,16 +360,33 @@ impl Spike {
         self.view = Default::default();
         self.error = None;
         let texture = viewer::texture(preview);
-        self.present(path, meta, Rotation::None, tex_size.0, texture, window, cx);
+        let animation = animation.map(viewer::animation);
+        let animated = animation.is_some();
+        let scalable = meta.scalable();
+        self.present_with(
+            path.clone(),
+            meta,
+            Rotation::None,
+            tex_size.0,
+            texture,
+            scalable && !animated,
+            animation,
+            window,
+            cx,
+        );
+        if animated {
+            self.start_animation(path, cx);
+        }
         self.log_first_image(source);
         self.maybe_fit_window(fit_window, window, cx);
         crate::spike_log!(
-            "[SPIKE] {name} → {}x{} decode 1/{denom} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB · {source}",
+            "[SPIKE] {name} → {}x{} decode 1/{denom} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB{} · {source}",
             display.0,
             display.1,
             elapsed.as_millis(),
             tex_size.0,
-            tex_size.1
+            tex_size.1,
+            if animated { ", animated" } else { "" }
         );
         self.maybe_prefetch(first_image, window, cx);
     }
@@ -446,7 +476,10 @@ impl Spike {
         };
 
         // 缓存命中：连 probe 都省掉；有够清晰的已解码纹理就直接复用，不白解一张粗档
-        if let Some(meta) = self.cache.meta(&path) {
+        // 动图不走缓存：缓存里只有首帧，命中会变成静态图，反而破坏播放
+        if !decode::is_animated(&path)
+            && let Some(meta) = self.cache.meta(&path)
+        {
             let need_px = self.fit_need_px(&meta, window);
             if let Some((width, texture)) = self.cache.best_for(&path, Rotation::None, need_px) {
                 crate::spike_log!(
@@ -458,7 +491,7 @@ impl Spike {
                 self.loading = false;
                 self.view = viewer::ViewState::default();
                 let first_image = !self.first_image_logged;
-                self.present_cached(path, meta, Rotation::None, width, texture, cx);
+                self.present_cached(path, meta, Rotation::None, width, texture, window, cx);
                 self.log_first_image("cache hit");
                 self.maybe_fit_window(fit_window, window, cx);
                 self.maybe_prefetch(first_image, window, cx);
@@ -606,11 +639,10 @@ impl Spike {
         if rotation == current.rotation {
             return;
         }
-        // 提前克隆纹理与档位，结束对 self.image 的借用（后面要可变借用 self）
+        // 提前克隆纹理与元信息，结束对 self.image 的借用（后面要可变借用 self）
         let source = Arc::clone(&current.image);
-        let Some(meta) = self.cache.meta(&path) else {
-            return;
-        };
+        // 动图不进缓存，meta 只能从当前图取；否则按 R 会直接返回
+        let meta = current.meta;
         self.touch_status(cx);
 
         // 任何旋转都作废旧任务；连续按 R 时只保留最后一次
@@ -623,14 +655,20 @@ impl Spike {
 
         // 命中缓存：直接换纹理。不能再走 present，否则同一个 Arc 会被当成旧档位回收
         if let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px) {
-            self.image = Some(viewer::LoadedImage {
-                path,
-                image: texture,
-                pixel_size: decode::display_size(&meta, rotation),
-                tex_width: width,
-                rotation,
-                scalable: meta.scalable(),
-            });
+            // 旋转后只转当前帧，动画帧不跟着转，按静态图处理
+            self.set_image(
+                viewer::LoadedImage {
+                    path,
+                    image: texture,
+                    meta,
+                    pixel_size: decode::display_size(&meta, rotation),
+                    tex_width: width,
+                    rotation,
+                    scalable: meta.scalable(),
+                    animation: None,
+                },
+                window,
+            );
             self.view = viewer::ViewState::default();
             cx.notify();
             return;
@@ -659,9 +697,6 @@ impl Spike {
 
         // 纹理字节不可用（理论上不会发生）：退回原始重解路径，meta 可复用
         let load_id = self.load_id;
-        let Some(meta) = self.cache.meta(&path) else {
-            return;
-        };
         cx.spawn(async move |this, cx| {
             if this
                 .read_with(cx, |this, _| {
@@ -707,6 +742,7 @@ impl Spike {
         rotation: Rotation,
         tex_width: u32,
         texture: Arc<RenderImage>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let refresh_info = self
@@ -717,14 +753,19 @@ impl Spike {
             .image
             .as_ref()
             .is_none_or(|current| current.path != path);
-        self.image = Some(viewer::LoadedImage {
-            path,
-            image: texture,
-            pixel_size: decode::display_size(&meta, rotation),
-            tex_width,
-            rotation,
-            scalable: meta.scalable(),
-        });
+        self.set_image(
+            viewer::LoadedImage {
+                path,
+                image: texture,
+                meta,
+                pixel_size: decode::display_size(&meta, rotation),
+                tex_width,
+                rotation,
+                scalable: meta.scalable(),
+                animation: None,
+            },
+            window,
+        );
         if changed {
             self.touch_status(cx);
         }
@@ -747,7 +788,7 @@ impl Spike {
     ) {
         let scalable = meta.scalable();
         self.present_with(
-            path, meta, rotation, tex_width, texture, scalable, window, cx,
+            path, meta, rotation, tex_width, texture, scalable, None, window, cx,
         );
     }
 
@@ -775,15 +816,29 @@ impl Spike {
             tex_width,
             texture,
             false,
+            None,
             window,
             cx,
         );
+    }
+
+    /// 替换当前图片，并回收旧动图帧（它们不在缓存里，不会随淘汰释放）
+    fn set_image(&mut self, next: viewer::LoadedImage, window: &mut Window) {
+        if let Some(old) = self.image.take()
+            && let Some(animation) = old.animation
+        {
+            for frame in animation.frames {
+                let _ = window.drop_image(frame);
+            }
+        }
+        self.image = Some(next);
     }
 
     /// 上屏并写入缓存：`self.image` 与缓存持有同一个 `Arc`
     ///
     /// 纹理的回收责任从这里转到缓存：淘汰时才 `drop_image`，
     /// 这正是「切回看过的图零成本」的前提。
+    /// 动图例外：帧每帧都要换，进缓存只会不断触发淘汰，因此不进缓存、由 `LoadedImage` 独占。
     fn present_with(
         &mut self,
         path: PathBuf,
@@ -792,6 +847,7 @@ impl Spike {
         tex_width: u32,
         texture: Arc<RenderImage>,
         scalable: bool,
+        animation: Option<viewer::Animation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -799,27 +855,40 @@ impl Spike {
             .photo_info
             .as_ref()
             .and_then(|state| (state.path != path).then(|| path.clone()));
-        let dropped = self.cache.insert(
-            path.clone(),
-            meta,
-            rotation,
-            tex_width,
-            Arc::clone(&texture),
-            &path,
-        );
+        let dropped = if animation.is_some() {
+            Vec::new()
+        } else {
+            self.cache.insert(
+                path.clone(),
+                meta,
+                rotation,
+                tex_width,
+                Arc::clone(&texture),
+                &path,
+            )
+        };
         // 换图才重放状态徽标淡入；补清晰档位 / 旋转时不动
         let changed = self
             .image
             .as_ref()
             .is_none_or(|current| current.path != path);
-        self.image = Some(viewer::LoadedImage {
-            path,
-            image: texture,
-            pixel_size: decode::display_size(&meta, rotation),
-            tex_width,
-            rotation,
-            scalable,
-        });
+        let texture = match &animation {
+            Some(animation) => Arc::clone(&animation.frames[0]),
+            None => texture,
+        };
+        self.set_image(
+            viewer::LoadedImage {
+                path,
+                image: texture,
+                meta,
+                pixel_size: decode::display_size(&meta, rotation),
+                tex_width,
+                rotation,
+                scalable,
+                animation,
+            },
+            window,
+        );
         if changed {
             // 换图后重新显示状态栏，并重置自动淡出计时
             self.touch_status(cx);
@@ -832,6 +901,67 @@ impl Spike {
         }
         self.maybe_log_memory();
         cx.notify();
+    }
+
+    /// 动图按帧延时循环推进；换图 / 旋转 / 关闭动画后自行退出
+    fn start_animation(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(frames) = self
+            .image
+            .as_ref()
+            .and_then(|image| image.animation.as_ref())
+            .map(|animation| animation.frames.len())
+        else {
+            return;
+        };
+        if frames < 2 {
+            return;
+        }
+        let load_id = self.load_id;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = this
+                    .update(cx, |this, _| {
+                        let image = this.image.as_ref().filter(|image| image.path == path)?;
+                        let animation = image.animation.as_ref()?;
+                        Some(animation.delays[animation.index.min(animation.delays.len() - 1)])
+                    })
+                    .ok()
+                    .flatten();
+                let Some(delay) = next else {
+                    break;
+                };
+                cx.background_executor().timer(delay).await;
+
+                let keep_going = this
+                    .update_in(cx, |this, _, cx| {
+                        if this.load_id != load_id {
+                            return false;
+                        }
+                        let Some(image) = this.image.as_mut() else {
+                            return false;
+                        };
+                        if image.path != path {
+                            return false;
+                        }
+                        let Some(animation) = image.animation.as_mut() else {
+                            return false;
+                        };
+                        if animation.frames.len() < 2 {
+                            return false;
+                        }
+                        animation.index = (animation.index + 1) % animation.frames.len();
+                        image.image = Arc::clone(&animation.frames[animation.index]);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// 根据目录序号跳变推导翻页方向，供预取排优先级
@@ -882,8 +1012,10 @@ impl Spike {
                 continue;
             };
             let path = path.to_path_buf();
-            // 目录很小时多个序号会指向同一张，去重避免重复解码
-            if self.cache.contains(&path)
+            // 目录很小时多个序号会指向同一张，去重避免重复解码；
+            // 动图不进缓存，预取它只会白解一帧，直接跳过
+            if decode::is_animated(&path)
+                || self.cache.contains(&path)
                 || self.prefetching.contains(&path)
                 || targets.contains(&path)
             {
@@ -1040,7 +1172,7 @@ impl Spike {
             );
             // 同步完成补档，清掉占位标志；present_cached 不改 view
             self.sharpen = None;
-            self.present_cached(path, meta, rotation, width, texture, cx);
+            self.present_cached(path, meta, rotation, width, texture, window, cx);
             return;
         }
 
@@ -1089,6 +1221,7 @@ impl Spike {
                         meta,
                         preview,
                         elapsed,
+                        ..
                     }) => {
                         let width = preview.width();
                         let denom = preview.denom;

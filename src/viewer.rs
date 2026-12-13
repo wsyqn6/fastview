@@ -5,16 +5,28 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{Bounds, Pixels, Point, RenderImage, Size, point, px, size};
 
-use crate::decode::{Preview, Rotation};
+use crate::decode::{AnimationFrame, Preview, Rotation};
 
 /// 缩放上下限（逻辑像素 / 图片逻辑像素）
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 32.0;
 /// 平移时至少保留这么多图片可见，避免拖丢
 const KEEP_VISIBLE: f32 = 24.0;
+
+/// 动图播放状态
+///
+/// 帧纹理不进图片缓存：它们每帧都要换，进缓存会一直触发淘汰；
+/// 生命周期由 `LoadedImage` 独占，换图 / 旋转时统一 `drop_image` 回收。
+pub struct Animation {
+    pub frames: Vec<Arc<RenderImage>>,
+    pub delays: Vec<Duration>,
+    /// 当前帧下标；`LoadedImage.image` 始终等于 `frames[index]`
+    pub index: usize,
+}
 
 /// 已上屏的图片
 ///
@@ -23,6 +35,8 @@ const KEEP_VISIBLE: f32 = 24.0;
 pub struct LoadedImage {
     pub path: PathBuf,
     pub image: Arc<RenderImage>,
+    /// 解码时的元信息；动图不进缓存，旋转等操作靠它取尺寸与方案
+    pub meta: crate::decode::ImageMeta,
     /// 显示尺寸（已应用 EXIF 方向与用户旋转，设备像素）
     pub pixel_size: (u32, u32),
     /// 纹理宽度（设备像素）；低于显示需求说明该补更清晰的一档
@@ -31,6 +45,8 @@ pub struct LoadedImage {
     pub rotation: Rotation,
     /// 是否支持缩放解码；false 时纹理已是全尺寸，禁止补档
     pub scalable: bool,
+    /// 动图播放状态；静态图为 `None`
+    pub animation: Option<Animation>,
 }
 
 impl LoadedImage {
@@ -61,6 +77,20 @@ impl LoadedImage {
 /// 把解码结果转成可上屏、可缓存的纹理
 pub fn texture(preview: Preview) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(preview.buffer)]))
+}
+
+/// 把动图帧转成纹理序列（首帧交给调用方上屏）
+pub fn animation(frames: Vec<AnimationFrame>) -> Animation {
+    let delays = frames.iter().map(|frame| frame.delay).collect();
+    let frames = frames
+        .into_iter()
+        .map(|frame| Arc::new(RenderImage::new(vec![image::Frame::new(frame.buffer)])))
+        .collect();
+    Animation {
+        frames,
+        delays,
+        index: 0,
+    }
 }
 
 /// 复用已解码纹理的像素做 90° 旋转，省掉重新解码文件
