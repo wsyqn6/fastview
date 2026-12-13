@@ -107,6 +107,14 @@ pub struct Spike {
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     /// 目录 generation：换目录后丢弃旧的缩略图结果
     thumb_gen: u64,
+    /// 正在加载的缩略图，避免同一张重复提交
+    thumb_pending: HashSet<PathBuf>,
+    /// 取不到缩略图的文件：不再重试，否则每帧都会重新提交一次
+    thumb_failed: HashSet<PathBuf>,
+    /// 待加载的缩略图区间（含预取缓冲），滚动时更新
+    thumb_wanted: (usize, usize),
+    /// 是否已有缩略图加载任务在跑：单任务，滚动时自动改追新区间
+    thumb_loading: bool,
     /// 缩略图条是否显示
     show_thumbs: bool,
     /// 缩略图条横向滚动位置
@@ -219,6 +227,10 @@ impl Spike {
             window_fit_baseline: false,
             thumbs: HashMap::new(),
             thumb_gen: 0,
+            thumb_pending: HashSet::new(),
+            thumb_failed: HashSet::new(),
+            thumb_wanted: (0, 0),
+            thumb_loading: false,
             show_thumbs,
             thumb_scroll: ScrollHandle::new(),
             thumb_scrolled: None,

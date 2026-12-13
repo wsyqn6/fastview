@@ -26,7 +26,9 @@ const FRAME_BORDER: f32 = 1.0;
 /// 每项布局宽度（格子 + gap），用于虚拟化时计算滚动偏移
 const ITEM_STRIDE: f32 = THUMB_SIZE + 8.0;
 /// 可视区前后多渲染几项，避免滚动时出现空白
-const OVERSCAN: usize = 3;
+const OVERSCAN: usize = 6;
+/// 加载区间在渲染区间之外再放这么宽：滚动时提前备好，不至于先看到占位块
+const LOAD_AHEAD: usize = 16;
 
 /// 缩略图显示尺寸：高度统一、宽度随原图比例，超宽时收窄
 fn display_size(image: &RenderImage) -> (f32, f32) {
@@ -63,75 +65,115 @@ impl Spike {
             let _ = window.drop_image(image);
         }
         self.thumb_gen = self.thumb_gen.wrapping_add(1);
+        self.thumb_pending.clear();
+        self.thumb_failed.clear();
+        self.thumb_wanted = (0, 0);
         self.folder = folder::Folder::scan(path);
 
+        // 加载由 render 按可视区驱动，这里不再一次性解整目录
         if self.show_thumbs {
-            let generation = self.thumb_gen;
-            self.load_thumbnails(generation, cx);
+            cx.notify();
         }
     }
 
-    /// 后台串行加载缩略图：shell 首次生成慢，命中缓存只要几毫秒
-    fn load_thumbnails(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder.as_ref() else {
+    /// 按可视区懒加载缩略图：只碰视口附近，大目录不再一次性解 512 张
+    ///
+    /// 单任务循环，每次都读最新的 `thumb_wanted`，滚动时自动改追新进入的项；
+    /// 因此这里可以每帧调用，只有出现尚未入队的项才会真正解码。
+    fn ensure_thumb_range(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        self.thumb_wanted = (first, last);
+        if self.thumb_loading {
+            return;
+        }
+        let generation = self.thumb_gen;
+        // 区间里都加载过了就不必再起任务（render 每帧都会调用这里）
+        let Some(first_path) = self.take_next_thumb(generation) else {
             return;
         };
-        // 目录过大时只做前一段，避免长时间占用后台线程
-        let files: Vec<PathBuf> = folder.files.iter().take(MAX_THUMBS).cloned().collect();
-        let total = files.len();
+        self.thumb_loading = true;
 
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             let mut loaded = 0usize;
-
-            for path in files {
+            let mut next = Some(first_path);
+            // 区间由 render 每帧更新，加载期间滚动也能跟上
+            while let Some(path) = next {
                 let task = path.clone();
                 let thumb = cx
                     .background_executor()
                     .spawn(async move { shell::thumbnail(&task, THUMB_EDGE) })
                     .await;
-                let Ok(thumb) = thumb else {
-                    continue;
-                };
-                let Some(buffer) =
+                let buffer = thumb.ok().and_then(|thumb| {
                     image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.bgra)
-                else {
-                    continue;
-                };
+                });
 
-                loaded += 1;
                 let keep_going = this
                     .update(cx, |this, cx| {
+                        this.thumb_pending.remove(&path);
                         // 已换目录，丢弃结果
                         if this.thumb_gen != generation {
                             return false;
                         }
+                        let Some(buffer) = buffer else {
+                            // 没有系统缩略图：记下来，避免每帧重试
+                            this.thumb_failed.insert(path.clone());
+                            return true;
+                        };
+                        loaded += 1;
                         let texture = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-                        this.thumbs.insert(path, texture);
+                        this.thumbs.insert(path.clone(), texture);
                         cx.notify();
                         true
                     })
                     .unwrap_or(false);
                 if !keep_going {
-                    return;
+                    break;
                 }
+                next = this
+                    .update(cx, |this, _| this.take_next_thumb(generation))
+                    .ok()
+                    .flatten();
             }
 
-            crate::spike_log!(
-                "[SPIKE] thumbnails {loaded}/{total} in {} ms",
-                started.elapsed().as_millis()
-            );
+            let _ = this.update(cx, |this, _| this.thumb_loading = false);
+            if loaded > 0 {
+                crate::spike_log!(
+                    "[SPIKE] thumbnails +{loaded} in {} ms",
+                    started.elapsed().as_millis()
+                );
+            }
         })
         .detach();
+    }
+
+    /// 取下一个待加载的缩略图并入队；区间内都齐了就返回 `None`
+    fn take_next_thumb(&mut self, generation: u64) -> Option<PathBuf> {
+        if self.thumb_gen != generation {
+            return None;
+        }
+        let target = {
+            let folder = self.folder.as_ref()?;
+            let (first, last) = self.thumb_wanted;
+            let end = last.min(folder.files.len());
+            let start = first.min(end);
+            folder.files[start..end]
+                .iter()
+                .find(|path| {
+                    !self.thumbs.contains_key(*path)
+                        && !self.thumb_pending.contains(*path)
+                        && !self.thumb_failed.contains(*path)
+                })
+                .cloned()
+        };
+        let path = target?;
+        self.thumb_pending.insert(path.clone());
+        Some(path)
     }
 
     /// 显示 / 隐藏缩略图条；首次打开时才去碰系统缓存
     pub(super) fn toggle_thumbs(&mut self, cx: &mut Context<Self>) {
         self.show_thumbs = !self.show_thumbs;
-        if self.show_thumbs && self.thumbs.is_empty() {
-            let generation = self.thumb_gen;
-            self.load_thumbnails(generation, cx);
-        }
+        // 实际加载由下一帧 render 按可视区触发
         self.settings.show_thumbs = self.show_thumbs;
         self.settings.save();
         cx.notify();
@@ -143,12 +185,14 @@ impl Spike {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(folder) = self.folder.as_ref() else {
+        let Some((current, total)) = self
+            .folder
+            .as_ref()
+            .map(|folder| (folder.index, folder.files.len().min(MAX_THUMBS)))
+        else {
             return div().into_any_element();
         };
         let palette = self.palette(window);
-        let current = folder.index;
-        let total = folder.files.len().min(MAX_THUMBS);
 
         let view_width: f32 = self.thumb_scroll.bounds().size.width.into();
         // gpui 的 scroll offset 为负：向左滚得越远越负，取反得到正向滚动距离
@@ -176,6 +220,15 @@ impl Spike {
         let visible = ((view_width / ITEM_STRIDE).ceil() as usize + 1).max(8);
         let start = first.saturating_sub(OVERSCAN);
         let end = (first + visible + OVERSCAN).min(total);
+
+        // 加载区间比渲染区间更宽：滚动时提前备好，避免先看到占位块
+        let load_start = start.saturating_sub(LOAD_AHEAD);
+        let load_end = (end + LOAD_AHEAD).min(total);
+        self.ensure_thumb_range(load_start, load_end, cx);
+
+        let Some(folder) = self.folder.as_ref() else {
+            return div().into_any_element();
+        };
 
         let items = folder
             .files
