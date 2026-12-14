@@ -74,7 +74,8 @@ pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sende
     }
 
     let need_px = need.resolve(&meta, Rotation::None);
-    let result = decode::load_preview(&path, &meta, need_px, Rotation::None).map(|preview| {
+    let tier = decode::Tier::covering(&meta, Rotation::None, need_px);
+    let result = decode::load_preview(&path, &meta, tier, Rotation::None).map(|preview| {
         let animation = decode::is_animated(&path)
             .then(|| decode::animation(&path, need_px))
             .flatten();
@@ -144,7 +145,8 @@ pub(super) fn decode_sync(
         None => decode::probe(&path)?,
     };
     let need_px = need.resolve(&meta, rotation);
-    let preview = decode::load_preview(&path, &meta, need_px, rotation)?;
+    let tier = decode::Tier::covering(&meta, rotation, need_px);
+    let preview = decode::load_preview(&path, &meta, tier, rotation)?;
     // 旋转后只转当前帧（动画帧不会跟着转），此时按静态图处理
     let animation = (rotation == Rotation::None && decode::is_animated(&path))
         .then(|| decode::animation(&path, need_px))
@@ -348,7 +350,7 @@ impl Spike {
         } = decoded;
         let name = folder::file_name(&path).to_string();
         let display = meta.display_size();
-        let level = preview.level;
+        let level = preview.tier.0;
         let backend = preview.backend;
         let tex_size = (preview.width(), preview.height());
         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
@@ -1198,7 +1200,7 @@ impl Spike {
                         ..
                     }) => {
                         let width = preview.width();
-                        let level = preview.level;
+                        let level = preview.tier.0;
                         let tex_size = (preview.width(), preview.height());
                         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
                         let texture = viewer::texture(preview);

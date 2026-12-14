@@ -109,10 +109,36 @@ pub fn display_size(meta: &ImageMeta, rotation: Rotation) -> (u32, u32) {
 ///
 /// 纹理就是该档位的完整像素：尺寸由 `level` 唯一确定，不再按显示需求二次缩图，
 /// 因此「同一 need → 同一张纹理」，缓存与补档都不会在宽度上抖动。
+/// 解码档位：纹理宽度恒为「显示宽 / 2ⁿ」
+///
+/// 档位由 WIC 的 DCT 缩放能力决定（JPEG 只能 1/2ⁿ 解码），是纹理分辨率的
+/// 最小粒度。`n` 越大纹理越小；下界由 atlas 单边上限决定（超长图档位更粗）。
+/// 同一 need 永远对应唯一档位，因此它同时也是缓存键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tier(pub u32);
+
+impl Tier {
+    /// 能覆盖 `need_px` 的最大档位（纹理最小，允许 7% 上采样）
+    pub fn covering(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> Self {
+        Self(pick_level_for(meta, rotation, need_px))
+    }
+
+    /// 该档位的纹理宽度（显示宽 / 2ⁿ，至少 1 px）
+    pub fn width(self, meta: &ImageMeta, rotation: Rotation) -> u32 {
+        let (width, _) = display_size(meta, rotation);
+        (width / self.0.max(1)).max(1)
+    }
+
+    /// 更清晰一档（n 减半，最小 1）
+    pub fn clearer(self) -> Self {
+        Self((self.0 / 2).max(1))
+    }
+}
+
 pub struct Preview {
     pub buffer: image::RgbaImage,
-    /// 有效档位：原图宽度 / 纹理宽度，恒为 1/2ⁿ
-    pub level: u32,
+    /// 该纹理对应的档位（缓存键与补档判据都用它）
+    pub tier: Tier,
     pub backend: &'static str,
 }
 
@@ -330,7 +356,7 @@ pub fn thumbnail(path: &Path, meta: &ImageMeta, max_side: u32) -> Option<Preview
         let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Preview {
             buffer: normalize(buffer, meta.orientation),
-            level: level_of(meta, Rotation::None, width),
+            tier: Tier(level_of(meta, Rotation::None, width)),
             backend: "thumb",
         })
     }
@@ -388,8 +414,7 @@ pub fn pick_level_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32
 ///
 /// 补档与「是否需要补档」都用它比较，保证两边口径完全一致。
 pub fn level_width(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
-    let (width, _) = display_size(meta, rotation);
-    (width / pick_level_for(meta, rotation, need_px)).max(1)
+    Tier::covering(meta, rotation, need_px).width(meta, rotation)
 }
 
 /// 反推一张纹理宽度属于哪个档位（缓存键用）
@@ -417,11 +442,11 @@ fn atlas_denom((w, h): (u32, u32)) -> u32 {
 pub fn load_preview(
     path: &Path,
     meta: &ImageMeta,
-    need_px: u32,
+    tier: Tier,
     rotation: Rotation,
 ) -> Result<Preview, String> {
     let (sw, sh) = meta.storage;
-    let level = pick_level_for(meta, rotation, need_px);
+    let level = tier.0.max(1);
     // WIC 的 DCT 缩放最多 1/8，更小的档位由缩图补上
     let decode_level = level.min(MAX_DENOM);
     let tw = (sw / decode_level).max(1);
@@ -462,7 +487,7 @@ pub fn load_preview(
     };
     Ok(Preview {
         buffer,
-        level,
+        tier,
         backend,
     })
 }
@@ -721,17 +746,20 @@ mod tests {
 
         let meta = super::probe(&path).expect("探测");
         // 需要 700：1/2 档 1000 px 覆盖需求，纹理就是该档位本身，不做二次缩图
-        let preview = super::load_preview(&path, &meta, 700, Rotation::None).expect("解码");
-        assert_eq!(preview.level, 2);
+        let tier = super::Tier::covering(&meta, Rotation::None, 700);
+        let preview = super::load_preview(&path, &meta, tier, Rotation::None).expect("解码");
+        assert_eq!(preview.tier.0, 2);
         assert_eq!((preview.width(), preview.height()), (1000, 600));
 
         // 需要 300：1/4 档 500 px 覆盖需求
-        let preview = super::load_preview(&path, &meta, 300, Rotation::None).expect("解码");
-        assert_eq!(preview.level, 4);
+        let tier = super::Tier::covering(&meta, Rotation::None, 300);
+        let preview = super::load_preview(&path, &meta, tier, Rotation::None).expect("解码");
+        assert_eq!(preview.tier.0, 4);
         assert_eq!((preview.width(), preview.height()), (500, 300));
 
         // 同一个需要解两次必须得到同一尺寸纹理（缓存键因此确定）
-        let again = super::load_preview(&path, &meta, 700, Rotation::None).expect("解码");
+        let tier = super::Tier::covering(&meta, Rotation::None, 700);
+        let again = super::load_preview(&path, &meta, tier, Rotation::None).expect("解码");
         assert_eq!((again.width(), again.height()), (1000, 600));
     }
 
@@ -837,7 +865,8 @@ mod tests {
         assert_eq!(meta.storage, (32, 16));
         assert_eq!(meta.plan, ScalePlan::Whole);
 
-        let preview = super::load_preview(&path, &meta, 32, Rotation::None).expect("解码 ICO");
+        let tier = super::Tier::covering(&meta, Rotation::None, 32);
+        let preview = super::load_preview(&path, &meta, tier, Rotation::None).expect("解码 ICO");
         assert_eq!((preview.width(), preview.height()), (32, 16));
     }
 }
