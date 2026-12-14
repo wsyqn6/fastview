@@ -837,13 +837,18 @@ impl Spike {
         );
     }
 
-    /// 替换当前图片，并回收旧动图帧（它们不在缓存里，不会随淘汰释放）
+    /// 替换当前图片，并回收旧动图帧与占位缩略图
+    ///
+    /// 两者都不在缓存里（`tier=None`），不会随淘汰释放，必须在这里 `drop_image`，
+    /// 否则 gpui atlas 会一直留着那几张纹理。
     fn set_image(&mut self, next: viewer::LoadedImage, window: &mut Window) {
-        if let Some(old) = self.image.take()
-            && let Some(animation) = old.animation
-        {
-            for frame in animation.frames {
-                let _ = window.drop_image(frame);
+        if let Some(old) = self.image.take() {
+            if let Some(animation) = old.animation {
+                for frame in animation.frames {
+                    let _ = window.drop_image(frame);
+                }
+            } else if old.tier.is_none() {
+                let _ = window.drop_image(old.image);
             }
         }
         self.image = Some(next);

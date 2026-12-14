@@ -22,8 +22,12 @@ fn speculative_need() -> super::load::Need {
     let scale = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
     #[cfg(not(windows))]
     let scale = 1.0;
-    let width = 960.0f32;
-    let height = 640.0 - theme::TITLEBAR_HEIGHT;
+    // 启动时的真实视口可能比这里的猜测大几个百分点（标题栏/DPI 测量、窗口自适应），
+    // 一旦越过 7% 容差，首图后还得整解一次。留 10% 余量：宁可多解一档（36MP 竖图
+    // 2.2 MB → 8.8 MB），也不要在首图之后再花 500+ ms 解码。
+    let margin = 1.10f32;
+    let width = 960.0 * margin;
+    let height = (640.0 - theme::TITLEBAR_HEIGHT) * margin;
     super::load::Need::Fit {
         viewport: (width, height),
         scale_factor: scale,
