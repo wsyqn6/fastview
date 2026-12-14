@@ -41,12 +41,26 @@ pub struct LoadedImage {
     pub pixel_size: (u32, u32),
     /// 纹理宽度（设备像素）；低于显示需求说明该补更清晰的一档
     pub tex_width: u32,
+    /// 当前纹理的档位；占位缩略图不是档位（None 表示不参与换档，也不进缓存）
+    pub tier: Option<crate::decode::Tier>,
     /// 当前纹理已应用的用户旋转（切图时重置）
     pub rotation: Rotation,
     /// 是否支持缩放解码；false 时纹理已是全尺寸，禁止补档
     pub scalable: bool,
     /// 动图播放状态；静态图为 `None`
     pub animation: Option<Animation>,
+}
+
+/// 换档决策：保持 / 换缓存里已有的纹理 / 解码一档
+///
+/// 决策本身是纯函数，调用方只负责把 `Present`、`Decode` 兑现成上屏或后台任务。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Hold,
+    /// 目标档已在缓存（降档，或升档命中），零解码
+    Present(crate::decode::Tier),
+    /// 需要后台解出该档
+    Decode(crate::decode::Tier),
 }
 
 impl LoadedImage {
@@ -62,19 +76,31 @@ impl LoadedImage {
         crate::folder::file_name(&self.path)
     }
 
-    /// 当前需求对应的目标纹理宽度（该档位的原图宽度，恒为原图宽 / 1/2ⁿ）
-    pub fn target_width(&self, need_px: u32) -> u32 {
-        crate::decode::level_width(&self.meta, self.rotation, need_px)
+    /// 覆盖 `need_px` 的最省档位（纹理最小、允许 7% 上采样）
+    pub fn target(&self, need_px: u32) -> crate::decode::Tier {
+        crate::decode::Tier::covering(&self.meta, self.rotation, need_px)
     }
 
-    /// 当前纹理是否还差一档（需要补更清晰的档位）
+    /// 换档决策（唯一入口）
     ///
-    /// 判据是「目标档位宽度至少翻倍」：档位为 1/2ⁿ，够用时目标宽度等于或小于
-    /// 当前宽度，该补时则正好翻倍，因此不存在中间态，也不会反复微调。用翻倍
-    /// 而不是严格大于，还能挡住解码器少还 1~2 px 时的死循环。
-    pub fn needs_sharper(&self, need_px: u32) -> bool {
-        // 非缩放格式、占位缩略图、动图一次到位，不参与补档
-        self.scalable && self.target_width(need_px) >= self.tex_width.saturating_mul(2)
+    /// - 升档：当前档已覆盖不了需求（need 超出 7% 容差）；
+    /// - 降档：当前纹理粗了一倍以上（`need × 2 ≤ 纹理宽`），且更粗的一档够用。
+    ///
+    /// 两个门限之间是死区：`[纹理宽 / 2, 纹理宽 × 1.07]`，边界不会来回切。
+    /// 降档只在缓存命中时兑现，绝不解码。
+    pub fn step(&self, need_px: u32) -> Step {
+        // 占位缩略图、动图、非缩放格式一次到位，不参与换档
+        let (Some(tier), true) = (self.tier, self.scalable) else {
+            return Step::Hold;
+        };
+        let want = self.target(need_px);
+        if want < tier {
+            Step::Decode(want)
+        } else if want > tier && need_px.saturating_mul(2) <= self.tex_width {
+            Step::Present(want)
+        } else {
+            Step::Hold
+        }
     }
 }
 
@@ -310,20 +336,26 @@ impl ViewState {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoadedImage, ViewMode, ViewState, point, px, size};
+    use super::{LoadedImage, Step, ViewMode, ViewState, point, px, size};
 
-    /// 造一张已上屏的图：4000 宽的 JPEG，纹理按给定档位宽度
+    /// 造一张已上屏的图：4000 宽的 JPEG，纹理宽度对应唯一档位
     fn loaded(tex_width: u32) -> LoadedImage {
         let side = tex_width.max(1);
         let buffer = image::RgbaImage::from_pixel(side, side, image::Rgba([0, 0, 0, 255]));
+        let meta = crate::decode::ImageMeta {
+            storage: (4000, 3000),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: crate::decode::ScalePlan::Dct,
+        };
         LoadedImage {
             path: std::path::PathBuf::from("a.jpg"),
             image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buffer)])),
-            meta: crate::decode::ImageMeta {
-                storage: (4000, 3000),
-                orientation: image::metadata::Orientation::NoTransforms,
-                plan: crate::decode::ScalePlan::Dct,
-            },
+            tier: Some(crate::decode::Tier::of_width(
+                &meta,
+                crate::decode::Rotation::None,
+                tex_width,
+            )),
+            meta,
             pixel_size: (4000, 3000),
             tex_width,
             rotation: crate::decode::Rotation::None,
@@ -333,26 +365,51 @@ mod tests {
     }
 
     #[test]
-    fn sharpen_only_when_target_doubles() {
-        // 1/4 档纹理（1000px）覆盖 1000 需求：不补
+    fn step_upgrades_past_tolerance() {
+        // 1/4 档（1000px）覆盖到 1070：其间保持不动
         let image = loaded(1000);
-        assert_eq!(image.target_width(1000), 1000);
-        assert!(!image.needs_sharper(1000));
-        // 需求越过 7% 容差（1000 × 1.07 = 1070）：目标跳到 1/2 档，补
-        assert_eq!(image.target_width(1080), 2000);
-        assert!(image.needs_sharper(1080));
+        assert_eq!(image.target(1000).width(&image.meta, image.rotation), 1000);
+        assert_eq!(image.step(1000), Step::Hold);
+        assert_eq!(image.step(1070), Step::Hold);
+        // 超过 7% 容差 → 解 1/2 档
+        assert_eq!(image.step(1080), Step::Decode(image.target(1080)));
+        assert_eq!(image.target(1080).width(&image.meta, image.rotation), 2000);
         // 已经 1/1：无论怎么放大都没有更大的档
         let full = loaded(4000);
-        assert!(!full.needs_sharper(4000));
-        assert!(!full.needs_sharper(12000));
+        assert_eq!(full.step(4000), Step::Hold);
+        assert_eq!(full.step(12000), Step::Hold);
     }
 
     #[test]
-    fn sharpen_tolerates_tiny_size_mismatch() {
+    fn step_downgrades_only_after_halving() {
+        // 1/2 档（2000px）：需求降到 1000 才换回 1/4，中间 7% 是死区
+        let image = loaded(2000);
+        assert_eq!(image.step(2000), Step::Hold);
+        assert_eq!(image.step(1070), Step::Hold);
+        assert_eq!(image.step(1001), Step::Hold);
+        assert_eq!(image.step(1000), Step::Present(image.target(1000)));
+        // 降档目标就是覆盖需求的最省档（1/4 → 1000px）
+        assert_eq!(image.target(1000).width(&image.meta, image.rotation), 1000);
+    }
+
+    #[test]
+    fn step_ignores_placeholder_and_fixed_size() {
+        // 占位缩略图（tier=None）不参与换档，等正式结果上屏
+        let mut image = loaded(1000);
+        image.tier = None;
+        image.scalable = false;
+        assert_eq!(image.step(4000), Step::Hold);
+        // 非缩放格式（ICO 等）一次到底
+        let mut image = loaded(1000);
+        image.scalable = false;
+        assert_eq!(image.step(4000), Step::Hold);
+    }
+
+    #[test]
+    fn step_tolerates_tiny_size_mismatch() {
         // 解码器若少还几 px，不能因为「目标比当前大 1px」就反复重解
         let image = loaded(999);
-        assert_eq!(image.target_width(1000), 1000);
-        assert!(!image.needs_sharper(1000));
+        assert_eq!(image.step(1000), Step::Hold);
     }
 
     fn viewport() -> gpui::Size<gpui::Pixels> {

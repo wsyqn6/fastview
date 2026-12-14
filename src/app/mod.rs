@@ -80,10 +80,10 @@ pub struct Spike {
     load_id: u64,
     /// 旋转序号：连续旋转时只保留最后一次的结果
     rotate_id: u64,
-    /// 正在补的清晰档（图片 + 角度 + 目标纹理宽度），None 表示空闲
-    sharpen: Option<(PathBuf, decode::Rotation, u32)>,
+    /// 正在补的清晰档（图片 + 角度 + 档位），None 表示空闲
+    sharpen: Option<(PathBuf, decode::Rotation, decode::Tier)>,
     /// 补过但失败的档，避免每帧重试；旋转会清掉，允许新角度重试
-    sharpen_failed: Option<(PathBuf, decode::Rotation, u32)>,
+    sharpen_failed: Option<(PathBuf, decode::Rotation, decode::Tier)>,
     /// 同目录图片列表：翻页与缩略图条共用
     folder: Option<folder::Folder>,
     /// 最近一次翻页方向（+1 下一张、-1 上一张、0 首次），供预取排优先级
@@ -516,7 +516,7 @@ impl Render for Spike {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_window(window, cx);
         // 缩放/窗口尺寸变化后，当前档位可能已不够清晰
-        self.schedule_sharpen(window, cx);
+        self.apply_step(window, cx);
         self.ensure_window_hooks(window, cx);
 
         let palette = self.palette(window);

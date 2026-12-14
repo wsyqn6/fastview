@@ -133,6 +133,12 @@ impl Tier {
     pub fn clearer(self) -> Self {
         Self((self.0 / 2).max(1))
     }
+
+    /// 由纹理宽度反推档位（旋转后的即时纹理等非解码路径用）
+    pub fn of_width(meta: &ImageMeta, rotation: Rotation, tex_width: u32) -> Self {
+        let (width, _) = display_size(meta, rotation);
+        Self(pick_level(width, tex_width.max(1)))
+    }
 }
 
 pub struct Preview {
@@ -356,7 +362,7 @@ pub fn thumbnail(path: &Path, meta: &ImageMeta, max_side: u32) -> Option<Preview
         let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Preview {
             buffer: normalize(buffer, meta.orientation),
-            tier: Tier(level_of(meta, Rotation::None, width)),
+            tier: Tier::of_width(meta, Rotation::None, width),
             backend: "thumb",
         })
     }
@@ -408,22 +414,6 @@ pub fn pick_level_for(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32
             pick_level(source_width, need_px).max(atlas)
         }
     }
-}
-
-/// `need_px` 对应的目标纹理宽度（原图宽 / 档位）
-///
-/// 补档与「是否需要补档」都用它比较，保证两边口径完全一致。
-pub fn level_width(meta: &ImageMeta, rotation: Rotation, need_px: u32) -> u32 {
-    Tier::covering(meta, rotation, need_px).width(meta, rotation)
-}
-
-/// 反推一张纹理宽度属于哪个档位（缓存键用）
-///
-/// 纹理宽度恒为「原图宽 / 1/2ⁿ」，反推是精确的；占位缩略图这类非档位宽度
-/// 会落进最近的档位，但它不参与补档，不会造成误判。
-pub fn level_of(meta: &ImageMeta, rotation: Rotation, tex_width: u32) -> u32 {
-    let (width, _) = display_size(meta, rotation);
-    pick_level(width, tex_width.max(1))
 }
 
 /// 单边不超过 gpui atlas 上限的最小 1/2ⁿ 分频
@@ -549,7 +539,7 @@ fn normalize(buffer: image::RgbaImage, orientation: Orientation) -> image::RgbaI
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageMeta, Rotation, ScalePlan, level_width, pick_level, pick_level_for};
+    use super::{ImageMeta, Rotation, ScalePlan, Tier, pick_level, pick_level_for};
 
     #[test]
     fn picks_largest_level_covering_viewport() {
@@ -580,7 +570,8 @@ mod tests {
         // 需求极小时档位继续翻倍（解码端仍只到 1/8，剩下的靠缩图）
         assert_eq!(pick_level(20000, 300), 64);
         assert_eq!(
-            level_width(&panorama(20000, 2000), Rotation::None, 300),
+            Tier::covering(&panorama(20000, 2000), Rotation::None, 300)
+                .width(&panorama(20000, 2000), Rotation::None),
             312
         );
     }

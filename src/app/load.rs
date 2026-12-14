@@ -73,8 +73,7 @@ pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sende
         let _ = tx.send(PreloadMsg::Thumb(path.clone(), meta, preview));
     }
 
-    let need_px = need.resolve(&meta, Rotation::None);
-    let tier = decode::Tier::covering(&meta, Rotation::None, need_px);
+    let (need_px, tier) = need.resolve(&meta, Rotation::None);
     let result = decode::load_preview(&path, &meta, tier, Rotation::None).map(|preview| {
         let animation = decode::is_animated(&path)
             .then(|| decode::animation(&path, need_px))
@@ -101,7 +100,7 @@ fn size_diff(a: Size<Pixels>, b: Size<Pixels>) -> Pixels {
     px(dx.abs().max(dy.abs()))
 }
 
-/// 选档依据：`Fit` 按视口推算显示尺寸，补档 / 旋转复解直接给目标宽度
+/// 选档依据：`Fit` 按视口推算，补档 / 旋转复解直接给档位
 ///
 /// 显示尺寸要 probe 之后才知道（竖图在宽窗口下远小于视口宽），
 /// 而 probe 要 20~60 ms，不能放在 UI 线程，所以「怎么算」随任务一起进后台。
@@ -111,28 +110,31 @@ pub(super) enum Need {
         viewport: (f32, f32),
         scale_factor: f32,
     },
-    Width(u32),
+    Tier(decode::Tier),
 }
 
 impl Need {
-    /// 解析成解码需求宽度（原始像素，不量化）
+    /// 解析成（需求宽度, 目标档位）
     ///
-    /// 量化只用于缩图目标与缓存键：先量化会把 1/8 这种临界档顶到 1/4，
-    /// 白解一档还要多缩一次（实测 32MP 竖图首图多花 120 ms）。
-    fn resolve(self, meta: &ImageMeta, rotation: Rotation) -> u32 {
+    /// `Fit` 需要 probe 后才能算显示尺寸，因此这一步留在解码任务里；
+    /// 其余入口已经知道档位，直接透传，避免二次选档。
+    fn resolve(self, meta: &ImageMeta, rotation: Rotation) -> (u32, decode::Tier) {
         let (width, _) = decode::display_size(meta, rotation);
-        let need = match self {
+        match self {
             Self::Fit {
                 viewport,
                 scale_factor,
-            } => decode::fit_need_px(meta, rotation, viewport, scale_factor),
-            Self::Width(need) => need,
-        };
-        need.clamp(1, width.max(1))
+            } => {
+                let need = decode::fit_need_px(meta, rotation, viewport, scale_factor);
+                let need = need.clamp(1, width.max(1));
+                (need, decode::Tier::covering(meta, rotation, need))
+            }
+            Self::Tier(tier) => (tier.width(meta, rotation).clamp(1, width.max(1)), tier),
+        }
     }
 }
 
-/// 统一的后台解码：已有 meta 时跳过 probe，预览按目标宽度选档
+/// 统一的后台解码：已有 meta 时跳过 probe，按档位解出纹理
 pub(super) fn decode_sync(
     path: PathBuf,
     need: Need,
@@ -144,8 +146,7 @@ pub(super) fn decode_sync(
         Some(meta) => meta,
         None => decode::probe(&path)?,
     };
-    let need_px = need.resolve(&meta, rotation);
-    let tier = decode::Tier::covering(&meta, rotation, need_px);
+    let (need_px, tier) = need.resolve(&meta, rotation);
     let preview = decode::load_preview(&path, &meta, tier, rotation)?;
     // 旋转后只转当前帧（动画帧不会跟着转），此时按静态图处理
     let animation = (rotation == Rotation::None && decode::is_animated(&path))
@@ -358,6 +359,7 @@ impl Spike {
 
         self.view = Default::default();
         self.error = None;
+        let tier = preview.tier;
         let texture = viewer::texture(preview);
         let animation = animation.map(viewer::animation);
         let animated = animation.is_some();
@@ -366,7 +368,7 @@ impl Spike {
             path.clone(),
             meta,
             Rotation::None,
-            tex_size.0,
+            Some(tier),
             texture,
             scalable && !animated,
             animation,
@@ -480,7 +482,9 @@ impl Spike {
             && let Some(meta) = self.cache.meta(&path)
         {
             let need_px = self.fit_need_px(&meta, window);
-            if let Some((width, texture)) = self.cache.best_for(&path, Rotation::None, need_px) {
+            let tier = decode::Tier::covering(&meta, Rotation::None, need_px);
+            if let Some((tier, width, texture)) = self.cache.available(&path, Rotation::None, tier)
+            {
                 crate::spike_log!(
                     "[SPIKE] {} hit cache {width}px ({}x{})",
                     folder::file_name(&path),
@@ -490,7 +494,7 @@ impl Spike {
                 self.loading = false;
                 self.view = viewer::ViewState::default();
                 let first_image = !self.first_image_logged;
-                self.present_cached(path, meta, Rotation::None, width, texture, window, cx);
+                self.present_cached(path, meta, Rotation::None, tier, texture, window, cx);
                 self.log_first_image("cache hit");
                 self.maybe_fit_window(fit_window, window, cx);
                 self.maybe_prefetch(first_image, window, cx);
@@ -551,17 +555,17 @@ impl Spike {
                 }
             }
             let reused = preloaded.and_then(|preloaded| match preloaded.result {
-                Ok(decoded)
-                    if preloaded.path == path
-                        && (decoded.preview.width() as f32 * decode::UPSAMPLE_TOLERANCE)
-                            >= decode::fit_need_px(
-                                &decoded.meta,
-                                Rotation::None,
-                                viewport,
-                                scale_factor,
-                            ) as f32 =>
-                {
-                    Some(decoded)
+                Ok(decoded) if preloaded.path == path => {
+                    let need =
+                        decode::fit_need_px(&decoded.meta, Rotation::None, viewport, scale_factor);
+                    // 预解码那一档够不够覆盖最终视口：够就复用，省掉一次整图解码
+                    let want = decode::Tier::covering(&decoded.meta, Rotation::None, need);
+                    if decoded.preview.tier <= want {
+                        Some(decoded)
+                    } else {
+                        crate::spike_log!("[SPIKE] preload too small, re-decoding");
+                        None
+                    }
                 }
                 Ok(_) => {
                     crate::spike_log!("[SPIKE] preload too small, re-decoding");
@@ -648,12 +652,13 @@ impl Spike {
         self.rotate_id = self.rotate_id.wrapping_add(1);
         let rotate_id = self.rotate_id;
 
-        // 90° 旋转会交换显示宽高，需求宽度也随角度变化；查缓存必须用同一个
-        // need，否则来回旋转永远不命中。
+        // 90° 旋转会交换显示宽高，档位也随角度变化；查缓存必须用新角度的档位，
+        // 否则来回旋转永远不命中。
         let need_px = self.fit_need_px_for(&meta, rotation, window);
+        let tier = decode::Tier::covering(&meta, rotation, need_px);
 
         // 命中缓存：直接换纹理。不能再走 present，否则同一个 Arc 会被当成旧档位回收
-        if let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px) {
+        if let Some((tier, width, texture)) = self.cache.available(&path, rotation, tier) {
             // 旋转后只转当前帧，动画帧不跟着转，按静态图处理
             self.set_image(
                 viewer::LoadedImage {
@@ -662,6 +667,7 @@ impl Spike {
                     meta,
                     pixel_size: decode::display_size(&meta, rotation),
                     tex_width: width,
+                    tier: Some(tier),
                     rotation,
                     scalable: meta.scalable(),
                     animation: None,
@@ -676,17 +682,18 @@ impl Spike {
         let name = folder::file_name(&path);
 
         // 即时旋转当前纹理：90° 像素重排 ~20ms，远快于重解全图 120ms
-        // 走 present 让纹理纳入缓存管理（否则 atlas 无法回收）；档位沿用当前纹理，
-        // 下一帧 schedule_sharpen 会按目标角度重新选档，后台补到足够清晰。
+        // 走 present 让纹理纳入缓存管理（否则 atlas 无法回收）；档位沿用它在新
+        // 角度下的实际宽度，下一帧 apply_step 会按目标角度继续补档。
         if let Some(rotated) = viewer::rotate_texture(&source, clockwise) {
             let rotated_width = rotated.size(0).width.0.max(0) as u32;
+            let tier = decode::Tier::of_width(&meta, rotation, rotated_width);
             crate::spike_log!("[SPIKE] {name} rotated to {rotation:?} (instant texture)");
             self.view = viewer::ViewState::default();
             self.present(
                 path.clone(),
                 meta,
                 rotation,
-                rotated_width,
+                tier,
                 Arc::new(rotated),
                 window,
                 cx,
@@ -709,7 +716,7 @@ impl Spike {
                 .background_executor()
                 .spawn(decode_task(
                     path.clone(),
-                    Need::Width(need_px),
+                    Need::Tier(tier),
                     rotation,
                     Some(meta),
                 ))
@@ -722,10 +729,10 @@ impl Spike {
                 let Ok(Decoded { meta, preview, .. }) = result else {
                     return;
                 };
-                let width = preview.width();
+                let tier = preview.tier;
                 let texture = viewer::texture(preview);
                 this.view = viewer::ViewState::default();
-                this.present(path, meta, rotation, width, texture, window, cx);
+                this.present(path, meta, rotation, tier, texture, window, cx);
             })
             .ok();
         })
@@ -739,11 +746,12 @@ impl Spike {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        tex_width: u32,
+        tier: decode::Tier,
         texture: Arc<RenderImage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tex_width = texture.size(0).width.0.max(0) as u32;
         let refresh_info = self
             .photo_info
             .as_ref()
@@ -759,6 +767,7 @@ impl Spike {
                 meta,
                 pixel_size: decode::display_size(&meta, rotation),
                 tex_width,
+                tier: Some(tier),
                 rotation,
                 scalable: meta.scalable(),
                 animation: None,
@@ -780,18 +789,26 @@ impl Spike {
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        tex_width: u32,
+        tier: decode::Tier,
         texture: Arc<RenderImage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let scalable = meta.scalable();
         self.present_with(
-            path, meta, rotation, tex_width, texture, scalable, None, window, cx,
+            path,
+            meta,
+            rotation,
+            Some(tier),
+            texture,
+            scalable,
+            None,
+            window,
+            cx,
         );
     }
 
-    /// 上屏启动占位：缩略图不是最终档位，`scalable=false` 保证等待期间不触发补档
+    /// 上屏启动占位：缩略图不是档位（`tier=None`），既不进缓存也不触发换档
     fn present_thumb(
         &mut self,
         path: PathBuf,
@@ -806,13 +823,12 @@ impl Spike {
             preview.height(),
             folder::file_name(&path)
         );
-        let tex_width = preview.width();
         let texture = viewer::texture(preview);
         self.present_with(
             path,
             meta,
             Rotation::None,
-            tex_width,
+            None,
             texture,
             false,
             None,
@@ -837,34 +853,35 @@ impl Spike {
     ///
     /// 纹理的回收责任从这里转到缓存：淘汰时才 `drop_image`，
     /// 这正是「切回看过的图零成本」的前提。
-    /// 动图例外：帧每帧都要换，进缓存只会不断触发淘汰，因此不进缓存、由 `LoadedImage` 独占。
+    /// `tier=None`（占位缩略图、动图）不进缓存：它们不是档位，也每帧都要换。
     fn present_with(
         &mut self,
         path: PathBuf,
         meta: ImageMeta,
         rotation: Rotation,
-        tex_width: u32,
+        tier: Option<decode::Tier>,
         texture: Arc<RenderImage>,
         scalable: bool,
         animation: Option<viewer::Animation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tex_width = texture.size(0).width.0.max(0) as u32;
+        let tier = if animation.is_some() { None } else { tier };
         let refresh_info = self
             .photo_info
             .as_ref()
             .and_then(|state| (state.path != path).then(|| path.clone()));
-        let dropped = if animation.is_some() {
-            Vec::new()
-        } else {
-            self.cache.insert(
+        let dropped = match tier {
+            Some(tier) => self.cache.insert(
                 path.clone(),
                 meta,
                 rotation,
-                tex_width,
+                tier,
                 Arc::clone(&texture),
                 &path,
-            )
+            ),
+            None => Vec::new(),
         };
         // 换图才重放状态徽标淡入；补清晰档位 / 旋转时不动
         let changed = self
@@ -882,6 +899,7 @@ impl Spike {
                 meta,
                 pixel_size: decode::display_size(&meta, rotation),
                 tex_width,
+                tier,
                 rotation,
                 scalable,
                 animation,
@@ -1060,6 +1078,7 @@ impl Spike {
                     if this.image.as_ref().is_some_and(|image| image.path == path) {
                         return;
                     }
+                    let tier = preview.tier;
                     let width = preview.width();
                     let texture = viewer::texture(preview);
                     let keep = this
@@ -1068,14 +1087,9 @@ impl Spike {
                         .map(|image| image.path.clone())
                         .unwrap_or_default();
 
-                    let dropped = this.cache.insert(
-                        path.clone(),
-                        meta,
-                        Rotation::None,
-                        width,
-                        texture,
-                        &keep,
-                    );
+                    let dropped =
+                        this.cache
+                            .insert(path.clone(), meta, Rotation::None, tier, texture, &keep);
                     for image in dropped {
                         let _ = window.drop_image(image);
                     }
@@ -1092,14 +1106,13 @@ impl Spike {
         .detach();
     }
 
-    /// 当前档位不足以覆盖显示尺寸时补到目标档位
+    /// 按当前需求换档（唯一入口）
     ///
-    /// 触发点在 `render`：窗口缩放、全屏、模式切换、滚轮缩放都会反映到 `scale()` 上，
-    /// 不必在每个入口分别调用。`sharpen` 记录正在解的档位，避免重复提交。
-    ///
-    /// 目标宽度取「档位宽度」（原图宽 / 1/2ⁿ），所以同一 need 永远对应同一张纹理：
-    /// 档位只有 4 级、每次触发必然翻倍，不需要防抖，也不会出现同档重复解码。
-    pub(super) fn schedule_sharpen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 触发点在 `render`：窗口缩放、全屏、模式切换、滚轮缩放都会反映到
+    /// `scale()` 上，不必在每个入口分别调用。决策本身是 `LoadedImage::step`
+    /// 的纯函数：升档要解码（缓存命中则直接换），降档只换缓存纹理，
+    /// 两者之间留 7% 死区，边界不会来回切。
+    pub(super) fn apply_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(image) = self.image.as_ref() else {
             return;
         };
@@ -1108,17 +1121,51 @@ impl Spike {
         let need_px = (image.pixel_size.0 as f32 * self.view.scale(view, base))
             .round()
             .max(1.0) as u32;
-
-        if !image.needs_sharper(need_px) {
-            self.maybe_downgrade(need_px, window, cx);
-            return;
-        }
+        let step = image.step(need_px);
+        let current = image.tier;
         let path = image.path.clone();
         let rotation = image.rotation;
-        let want = image.target_width(need_px);
 
-        // 同一张图同一角度只跑一个补档：档位虽然只有几级，但连续缩放会连跨两级，
-        // 串行比并发解两张更省内存
+        match step {
+            viewer::Step::Hold => {}
+            viewer::Step::Present(want) => {
+                let Some(meta) = self.cache.meta(&path) else {
+                    return;
+                };
+                // 缓存里可能只有更清晰的一档：借来上屏，绝不解码
+                let Some((tier, width, texture)) = self.cache.available(&path, rotation, want)
+                else {
+                    return;
+                };
+                // 命中的就是当前这张：不能再 present，否则每帧都会重绘
+                if Some(tier) == current {
+                    return;
+                }
+                crate::spike_log!(
+                    "[SPIKE] {} switched to {width}px (need {need_px}px)",
+                    folder::file_name(&path)
+                );
+                self.present_cached(path, meta, rotation, tier, texture, window, cx);
+            }
+            viewer::Step::Decode(want) => {
+                self.decode_tier(path, rotation, want, need_px, window, cx);
+            }
+        }
+    }
+
+    /// 补一张更清晰的档位：缓存命中直接换纹理，否则后台解码
+    ///
+    /// 同一张图同一角度只跑一个任务：连续缩放可能连跨两档，串行比并发解两张
+    /// 更省内存；`sharpen` 记录在途档位，`sharpen_failed` 记住失败档避免每帧重试。
+    fn decode_tier(
+        &mut self,
+        path: PathBuf,
+        rotation: Rotation,
+        tier: decode::Tier,
+        need_px: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .sharpen
             .as_ref()
@@ -1129,36 +1176,38 @@ impl Spike {
         if self
             .sharpen_failed
             .as_ref()
-            .is_some_and(|(p, r, w)| p == &path && *r == rotation && *w == want)
+            .is_some_and(|(p, r, t)| p == &path && *r == rotation && *t == tier)
         {
             return;
         }
 
-        self.sharpen = Some((path.clone(), rotation, want));
+        self.sharpen = Some((path.clone(), rotation, tier));
         let load_id = self.load_id;
+        let known_meta = self.cache.meta(&path);
 
         // 翻页往返时同档可能已缓存：命中直接换纹理，省掉后台全解码
-        let known_meta = self.cache.meta(&path);
         if let Some(meta) = known_meta
-            && let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px)
+            && let Some((tier, width, texture)) = self.cache.available(&path, rotation, tier)
         {
             crate::spike_log!(
                 "[SPIKE] {} sharpen hit cache {width}px",
                 folder::file_name(&path)
             );
-            // 同步完成补档，清掉占位标志；present_cached 不改 view
             self.sharpen = None;
-            self.present_cached(path, meta, rotation, width, texture, window, cx);
+            self.present_cached(path, meta, rotation, tier, texture, window, cx);
             return;
         }
 
-        crate::spike_log!("[SPIKE] sharpening to {want}px (need {need_px}px)");
+        crate::spike_log!(
+            "[SPIKE] sharpening to level 1/{} (need {need_px}px)",
+            tier.0
+        );
 
         cx.spawn(async move |this, cx| {
-            // 排队期间已切图：清掉占位标志，让新图的补档不受阻
+            // 排队期间已切图：清掉在途标志，让新图的补档不受阻
             if stale(&this, cx, load_id) {
                 this.update(cx, |this, cx| {
-                    if this.sharpen.as_ref() == Some(&(path.clone(), rotation, want)) {
+                    if this.sharpen.as_ref() == Some(&(path.clone(), rotation, tier)) {
                         this.sharpen = None;
                     }
                     cx.notify();
@@ -1170,16 +1219,16 @@ impl Spike {
                 .background_executor()
                 .spawn(decode_task(
                     path.clone(),
-                    Need::Width(want),
+                    Need::Tier(tier),
                     rotation,
                     known_meta,
                 ))
                 .await;
 
             this.update_in(cx, |this, window, cx| {
-                // 只有仍是当前在途补档才落地：缩放中途发起的更新档会覆盖 sharpen，
-                // 此时旧档结果是过期的，既不能清标志也不能上屏（否则反向降档）。
-                let key = (path.clone(), rotation, want);
+                // 只有仍是在途档位才落地：缩放中途发起的新档会覆盖 sharpen，
+                // 此时旧结果既不能清标志也不能上屏（否则反向降档）
+                let key = (path.clone(), rotation, tier);
                 if this.sharpen.as_ref() != Some(&key) {
                     return;
                 }
@@ -1199,14 +1248,14 @@ impl Spike {
                         elapsed,
                         ..
                     }) => {
-                        let width = preview.width();
-                        let level = preview.tier.0;
+                        let tier = preview.tier;
                         let tex_size = (preview.width(), preview.height());
                         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
                         let texture = viewer::texture(preview);
-                        this.present(path, meta, rotation, width, texture, window, cx);
+                        this.present(path, meta, rotation, tier, texture, window, cx);
                         crate::spike_log!(
-                            "[SPIKE] sharpened to {width}px (level 1/{level}) in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
+                            "[SPIKE] sharpened to level 1/{} in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
+                            tier.0,
                             elapsed.as_millis(),
                             tex_size.0,
                             tex_size.1,
@@ -1223,40 +1272,6 @@ impl Spike {
             .ok();
         })
         .detach();
-    }
-
-    /// 缩到明显小于当前档位时，换回缓存里更小的一档
-    ///
-    /// 只换纹理、绝不解码：小档通常是 fit 时解出来的那一张，换回来能减轻 GPU
-    /// 缩小、并让大纹理有机会被 LRU 淘汰。两侧各留 7% 死区（升档用
-    /// `needs_sharper`，降档要求 need 低于当前宽度 1/1.07），边界不会来回切。
-    fn maybe_downgrade(&mut self, need_px: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(image) = self.image.as_ref() else {
-            return;
-        };
-        if !image.scalable || image.animation.is_some() {
-            return;
-        }
-        let current = image.tex_width;
-        if (need_px as f32) * crate::decode::UPSAMPLE_TOLERANCE >= current as f32 {
-            return;
-        }
-        let path = image.path.clone();
-        let rotation = image.rotation;
-        let Some(meta) = self.cache.meta(&path) else {
-            return;
-        };
-        let Some((width, texture)) = self.cache.best_for(&path, rotation, need_px) else {
-            return;
-        };
-        if width >= current {
-            return;
-        }
-        crate::spike_log!(
-            "[SPIKE] {} downgraded to {width}px (need {need_px}px)",
-            folder::file_name(&path)
-        );
-        self.present_cached(path, meta, rotation, width, texture, window, cx);
     }
 }
 
