@@ -62,6 +62,24 @@ pub enum Material {
     None,
 }
 
+/// 滚轮行为；Ctrl+滚轮恒为另一种
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WheelAction {
+    /// 滚轮翻页、Ctrl 缩放（默认，连续看图顺手）
+    #[default]
+    Page,
+    /// 滚轮缩放、Ctrl 翻页
+    Zoom,
+}
+
+impl WheelAction {
+    /// 本次滚轮（不看 Ctrl 时传 `false`）是否用于翻页
+    pub fn pages(self, control: bool) -> bool {
+        matches!(self, Self::Page) != control
+    }
+}
+
 /// 自绘背景层不透明度（百分比）
 fn default_opacity() -> u8 {
     65
@@ -84,6 +102,8 @@ pub struct Settings {
     #[serde(default = "default_opacity")]
     pub opacity: u8,
     #[serde(default)]
+    pub wheel: WheelAction,
+    #[serde(default)]
     pub show_thumbs: bool,
     #[serde(default)]
     pub status_pinned: bool,
@@ -100,6 +120,7 @@ impl Default for Settings {
             theme: Theme::System,
             material: Material::Acrylic,
             opacity: default_opacity(),
+            wheel: WheelAction::Page,
             show_thumbs: false,
             status_pinned: false,
             hide_chrome: false,
@@ -177,5 +198,24 @@ impl Settings {
                 .join("fastview")
                 .join("gpui-settings.json"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, WheelAction};
+
+    #[test]
+    fn wheel_pages_unless_ctrl_held() {
+        assert!(WheelAction::Page.pages(false));
+        assert!(!WheelAction::Page.pages(true));
+        assert!(!WheelAction::Zoom.pages(false));
+        assert!(WheelAction::Zoom.pages(true));
+    }
+
+    #[test]
+    fn legacy_settings_without_wheel_default_to_page() {
+        let settings: Settings = serde_json::from_str("{}").expect("parse defaults");
+        assert_eq!(settings.wheel, WheelAction::Page);
     }
 }

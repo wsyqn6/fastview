@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 鼠标侧键（后退/前进）切换上一张/下一张
+- 设置新增「鼠标滚轮」：默认翻页（`Ctrl+滚轮` 以光标缩放），可切回滚轮缩放（`Ctrl+滚轮` 翻页）
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

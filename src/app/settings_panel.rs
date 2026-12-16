@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::Spike;
-use super::settings::{Language, Material, Settings, Theme};
+use super::settings::{Language, Material, Settings, Theme, WheelAction};
 use super::theme::{Palette, RADIUS_ITEM};
 use super::widgets::{overlay, overlay_panel, panel_header};
 use crate::text::{Text, TextKey};
@@ -260,10 +260,23 @@ impl Spike {
             cx,
         );
 
+        let wheel = segmented_control(
+            "settings-wheel",
+            vec![
+                (t.t(TextKey::WheelPage), WheelAction::Page),
+                (t.t(TextKey::WheelZoom), WheelAction::Zoom),
+            ],
+            |settings, value| settings.wheel = value,
+            self.settings.wheel,
+            palette,
+            cx,
+        );
+
         vec![
             settings_row(t.t(TextKey::Language), language, &palette).into_any_element(),
             settings_row(t.t(TextKey::Theme), theme, &palette).into_any_element(),
             settings_row(t.t(TextKey::Material), material, &palette).into_any_element(),
+            settings_row(t.t(TextKey::WheelAction), wheel, &palette).into_any_element(),
             settings_row(
                 t.t(TextKey::Opacity),
                 self.opacity_control(palette, cx),

@@ -1,8 +1,9 @@
 //! 内容区：图片绘制与缩放 / 平移交互
 
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ScrollDelta,
-    ScrollEvent, Size, Window, WindowControlArea, div, img, point, prelude::*, px,
+    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
+    ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea, div, img, point,
+    prelude::*, px,
 };
 
 use super::Spike;
@@ -78,21 +79,44 @@ impl Spike {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.drag_last = None),
             )
+            // 鼠标侧键：后退上一张、前进下一张
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.touch_status(cx);
+                    this.step_image(false, window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.touch_status(cx);
+                    this.step_image(true, window, cx);
+                    cx.notify();
+                }),
+            )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if this.image.is_none() {
                     return;
                 }
                 this.touch_status(cx);
-                let view = this.view_size(window);
-                let base = this.base_size(window);
                 let dy = match event.delta {
-                    ScrollDelta::Pixels(delta) => delta.y.into(),
+                    ScrollDelta::Pixels(delta) => f32::from(delta.y),
                     // gpui 在 Windows 上报 8 行/格；11px/行 ⇒ 一格 exp(8×11×0.0025)≈1.25，与 +/- 一致
                     ScrollDelta::Lines(delta) => delta.y * 11.0,
                 };
                 if dy == 0.0 {
                     return;
                 }
+                // 滚轮翻页：一格翻一张（向上上一张、向下一张），不按幅度连翻
+                if this.settings.wheel.pages(event.modifiers.control) {
+                    this.step_image(dy < 0.0, window, cx);
+                    cx.notify();
+                    return;
+                }
+                let view = this.view_size(window);
+                let base = this.base_size(window);
                 // 每 1 逻辑像素滚动放大约 0.25%
                 let factor = (dy * 0.0025).exp();
                 let chrome = if this.chrome_hidden(window) {

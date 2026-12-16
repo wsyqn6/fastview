@@ -66,6 +66,9 @@ strings! {
     MaterialMica => "云母", "Mica";
     MaterialNone => "无模糊", "No Blur";
     Opacity => "不透明度", "Opacity";
+    WheelAction => "鼠标滚轮", "Mouse Wheel";
+    WheelPage => "翻页（Ctrl 缩放）", "Page (Ctrl zooms)";
+    WheelZoom => "缩放（Ctrl 翻页）", "Zoom (Ctrl pages)";
     ThumbnailBar => "缩略图条", "Thumbnail Bar";
     StatusPinned => "状态栏常显", "Keep Status Bar";
     Borderless => "无边框模式", "Borderless";

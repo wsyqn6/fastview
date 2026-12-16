@@ -69,8 +69,8 @@ Download the latest release from the [Releases page](https://github.com/wsyqn6/f
 
 | Action | Key |
 |--------|-----|
-| Previous / Next | `←` / `→` |
-| Zoom In / Out | `+` / `-` |
+| Previous / Next | `←` / `→`, wheel |
+| Zoom In / Out | `+` / `-`, `Ctrl+wheel` |
 | Rotate CW / CCW | `R` / `Shift+R` |
 | Fit / Original / Fill | `0` / `1` / `2` |
 | Fullscreen (exit with `Esc`) | `F` / `F11` |
@@ -180,8 +180,8 @@ cargo build --release
 
 | 功能 | 按键 |
 |------|------|
-| 上一张 / 下一张 | `←` / `→` |
-| 放大 / 缩小 | `+` / `-` |
+| 上一张 / 下一张 | `←` / `→`、滚轮 |
+| 放大 / 缩小 | `+` / `-`、`Ctrl+滚轮` |
 | 顺时针 / 逆时针旋转 | `R` / `Shift+R` |
 | 适应 / 原始 / 填充 | `0` / `1` / `2` |
 | 全屏（`Esc` 退出） | `F` / `F11` |
