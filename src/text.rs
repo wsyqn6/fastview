@@ -101,8 +101,11 @@ strings! {
     ActZoom => "放大 / 缩小", "Zoom in / out";
     ActZoomCursor => "以光标缩放", "Zoom at cursor";
     KeyWheel => "滚轮", "Wheel";
-    KeyDrag => "拖拽", "Drag";
+    KeyWheelCtrl => "Ctrl+滚轮", "Ctrl+Wheel";
+    KeyDrag => "Space / 拖拽", "Space / Drag";
     ActStep => "上一张 / 下一张", "Previous / Next";
+    ActFirstLast => "首张 / 末张", "First / Last";
+    ActWheelPage => "滚轮翻页", "Wheel pages";
     ActPan => "平移", "Pan";
     ActThumbnails => "缩略图", "Thumbnails";
     ActStatus => "状态栏常显", "Keep status bar";

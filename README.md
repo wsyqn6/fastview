@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/github/v/tag/wsyqn6/fastview)](https://github.com/wsyqn6/fastview/releases)
 [![Website](https://img.shields.io/badge/Website-wsyqn6.github.io/fastview-00d4ff)](https://wsyqn6.github.io/fastview)
-[![Rust](https://img.shields.io/badge/Rust-1.88+-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.100+-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://www.microsoft.com/windows)
 [![CI](https://github.com/wsyqn6/fastview/actions/workflows/ci.yml/badge.svg)](https://github.com/wsyqn6/fastview/actions)
 
@@ -69,8 +69,10 @@ Download the latest release from the [Releases page](https://github.com/wsyqn6/f
 
 | Action | Key |
 |--------|-----|
-| Previous / Next | `←` / `→`, wheel |
+| Previous / Next | `←` / `→` / `PgUp` / `PgDn`, wheel |
+| First / Last | `Home` / `End` |
 | Zoom In / Out | `+` / `-`, `Ctrl+wheel` |
+| Pan | drag, hold `Space` |
 | Rotate CW / CCW | `R` / `Shift+R` |
 | Fit / Original / Fill | `0` / `1` / `2` |
 | Fullscreen (exit with `Esc`) | `F` / `F11` |
@@ -180,8 +182,10 @@ cargo build --release
 
 | 功能 | 按键 |
 |------|------|
-| 上一张 / 下一张 | `←` / `→`、滚轮 |
+| 上一张 / 下一张 | `←` / `→` / `PgUp` / `PgDn`、滚轮 |
+| 首张 / 末张 | `Home` / `End` |
 | 放大 / 缩小 | `+` / `-`、`Ctrl+滚轮` |
+| 平移 | 拖动、按住 `Space` |
 | 顺时针 / 逆时针旋转 | `R` / `Shift+R` |
 | 适应 / 原始 / 填充 | `0` / `1` / `2` |
 | 全屏（`Esc` 退出） | `F` / `F11` |

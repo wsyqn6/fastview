@@ -9,7 +9,7 @@ documentation = "https://wsyqn6.github.io/fastview"
 keywords = ["image", "viewer", "gui", "lightweight"]
 categories = ["multimedia::images", "gui"]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 publish = false
 build = "build.rs"
 

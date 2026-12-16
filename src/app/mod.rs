@@ -38,8 +38,8 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, ExternalPaths, FileDropEvent, FocusHandle,
-    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point, RenderImage,
-    ScrollHandle, Size, Subscription, Window, div, prelude::*, px, size,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point,
+    RenderImage, ScrollHandle, Size, Subscription, Window, div, prelude::*, px, size,
 };
 
 use self::settings::Settings;
@@ -122,6 +122,8 @@ pub struct Spike {
     prefetching: HashSet<PathBuf>,
     /// 拖拽平移的上一帧位置
     drag_last: Option<Point<Pixels>>,
+    /// 按住 Space 进入平移提示（抓手光标）
+    space_held: bool,
     /// 键盘快捷键
     focus_handle: FocusHandle,
     /// 上一次的窗口状态（最大化、全屏）：变化后 DWM 会重算框架，需要重设边框
@@ -229,6 +231,7 @@ impl Spike {
             cache: cache::ImageCache::new(IMAGE_BUDGET),
             prefetching: HashSet::new(),
             drag_last: None,
+            space_held: false,
             focus_handle: cx.focus_handle(),
             window_state: (false, false),
             open_menu: None,
@@ -497,14 +500,15 @@ impl Spike {
                         }
                         return;
                     }
-                    // Alt+Tab 时松开 Alt 收不到事件，必须自己复位下划线
+                    // Alt+Tab 时松开 Alt / Space 收不到事件，必须自己复位
                     let alt_reset = std::mem::take(&mut this.alt_held);
+                    let space_reset = std::mem::take(&mut this.space_held);
                     let menu_closed = this.close_menu();
                     // 切走时鼠标抬起事件收不到，滑杆拖动要收尾并写盘
                     let drag_reset = this.commit_opacity(window, cx);
                     // 拖文件时切走窗口可能收不到 drop exit，兜底清掉高亮
                     let drop_reset = std::mem::take(&mut this.drop_hover);
-                    if alt_reset || menu_closed || drag_reset || drop_reset {
+                    if alt_reset || space_reset || menu_closed || drag_reset || drop_reset {
                         cx.notify();
                     }
                 }));
@@ -553,6 +557,9 @@ impl Render for Spike {
             .track_focus(&focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key(event, window, cx);
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.handle_key_up(event, cx);
             }))
             // 助记符下划线跟着 Alt 的按下/松开走
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {

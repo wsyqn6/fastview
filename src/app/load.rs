@@ -632,6 +632,33 @@ impl Spike {
         self.open_path(path, window, cx, false);
     }
 
+    /// 跳到目录第一张 / 最后一张
+    pub(super) fn jump_image(
+        &mut self,
+        last: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = {
+            let Some(folder) = self.folder.as_mut() else {
+                return;
+            };
+            if folder.files.is_empty() {
+                return;
+            }
+            let index = if last { folder.files.len() - 1 } else { 0 };
+            if index == folder.index {
+                return;
+            }
+            folder.index = index;
+            folder.current().map(|path| path.to_path_buf())
+        };
+        let Some(path) = path else {
+            return;
+        };
+        self.open_path(path, window, cx, false);
+    }
+
     /// 旋转当前图片；切图时角度会重置为 0°
     pub(super) fn rotate(&mut self, clockwise: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = self.image.as_ref() else {

@@ -1,6 +1,6 @@
 //! 键盘：快捷键与菜单命令落地
 
-use gpui::{Context, KeyDownEvent, Window, point, px};
+use gpui::{Context, KeyDownEvent, KeyUpEvent, Window, point, px};
 
 use super::Spike;
 use super::info_panel::InfoKind;
@@ -216,11 +216,23 @@ impl Spike {
             "-" | "_" => self.zoom_step(0.8, window),
             "t" => self.toggle_thumbs(cx),
             "s" => self.toggle_status_pin(cx),
-            "left" => self.step_image(false, window, cx),
-            "right" => self.step_image(true, window, cx),
+            "left" | "pageup" => self.step_image(false, window, cx),
+            "right" | "pagedown" => self.step_image(true, window, cx),
+            "home" => self.jump_image(false, window, cx),
+            "end" => self.jump_image(true, window, cx),
+            // 按住 Space 进入平移提示（左键拖动本就能平移，这里只换抓手光标）
+            "space" => self.space_held = true,
             _ => return,
         }
         cx.notify();
+    }
+
+    /// 松开 Space 退出平移提示
+    pub(super) fn handle_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.space_held {
+            self.space_held = false;
+            cx.notify();
+        }
     }
 
     /// 切换缩放方式

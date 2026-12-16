@@ -1,9 +1,9 @@
 //! 内容区：图片绘制与缩放 / 平移交互
 
 use gpui::{
-    AnyElement, Context, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
-    ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea, div, img, point,
-    prelude::*, px,
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    NavigationDirection, ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea,
+    div, img, point, prelude::*, px,
 };
 
 use super::Spike;
@@ -22,6 +22,13 @@ impl Spike {
         let view = self.view_size(window);
         let scale_factor = window.scale_factor();
 
+        let pan_cursor = self.space_held.then(|| {
+            if self.drag_last.is_some() {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            }
+        });
         let mut area = div()
             .id("viewer")
             .relative()
@@ -128,6 +135,8 @@ impl Spike {
                 this.view.zoom_at(factor, cursor, view, base);
                 cx.notify();
             }));
+
+        area = area.when_some(pan_cursor, |this, cursor| this.cursor(cursor));
 
         if let Some(image) = &self.image {
             area = area.child(self.render_image_layer(image, view, scale_factor));
