@@ -33,23 +33,48 @@ impl Folder {
         Some(folder)
     }
 
-    /// 扫描目录本身；拖入目录或压缩包时使用，游标落在第一张图
-    pub fn scan_dir(dir: &Path) -> Option<Self> {
+    /// 扫描目录得到自然序图片列表；读取目录失败时返回 `None`
+    pub fn scan_files(dir: &Path) -> Option<Vec<PathBuf>> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|entry| is_image(entry))
             .collect();
+        files.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
+        Some(files)
+    }
+
+    /// 扫描目录本身；拖入目录或压缩包时使用，游标落在第一张图
+    pub fn scan_dir(dir: &Path) -> Option<Self> {
+        let files = Self::scan_files(dir)?;
         if files.is_empty() {
             return None;
         }
-        files.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
         Some(Self {
             dir: dir.to_path_buf(),
             files,
             index: 0,
         })
+    }
+
+    /// 用重新扫描的列表更新当前目录，返回 (列表是否变化, 原当前文件是否仍在列表)
+    pub fn replace_files(&mut self, files: Vec<PathBuf>) -> (bool, bool) {
+        if self.files == files {
+            return (false, true);
+        }
+        let current = self.current().map(Path::to_path_buf);
+        self.files = files;
+        if let Some(index) = current
+            .as_ref()
+            .and_then(|entry| self.files.iter().position(|candidate| candidate == entry))
+        {
+            self.index = index;
+            return (true, true);
+        }
+        // 当前文件被删除/改名：游标落到原位置的后继（末尾则前移）
+        self.index = self.index.min(self.files.len().saturating_sub(1));
+        (true, false)
     }
 
     pub fn current(&self) -> Option<&Path> {
@@ -226,6 +251,54 @@ mod tests {
         touch(dir.path(), "note.txt");
 
         assert!(Folder::scan_dir(dir.path()).is_none());
+        assert_eq!(Folder::scan_files(dir.path()), Some(Vec::new()));
+        assert!(Folder::scan_files(&dir.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn replace_files_keeps_current_path_across_insertions() {
+        let dir = TempDir::new("refresh");
+        let a = dir.path().join("1.jpg");
+        let b = dir.path().join("2.jpg");
+        let c = dir.path().join("3.jpg");
+        let mut folder = Folder {
+            dir: dir.path().to_path_buf(),
+            files: vec![a.clone(), c.clone()],
+            index: 1,
+        };
+
+        let (changed, present) = folder.replace_files(vec![a.clone(), b.clone(), c.clone()]);
+        assert!(changed && present);
+        assert_eq!(folder.index, 2);
+        assert_eq!(folder.current(), Some(c.as_path()));
+
+        let (changed, present) = folder.replace_files(vec![a.clone(), b.clone(), c.clone()]);
+        assert!(!changed && present);
+        assert_eq!(folder.index, 2);
+    }
+
+    #[test]
+    fn replace_files_moves_cursor_to_successor_when_current_removed() {
+        let dir = TempDir::new("refresh");
+        let a = dir.path().join("1.jpg");
+        let b = dir.path().join("2.jpg");
+        let c = dir.path().join("3.jpg");
+        let mut folder = Folder {
+            dir: dir.path().to_path_buf(),
+            files: vec![a.clone(), b.clone(), c.clone()],
+            index: 1,
+        };
+
+        let (changed, present) = folder.replace_files(vec![a.clone(), c.clone()]);
+        assert!(changed && !present);
+        assert_eq!(folder.index, 1);
+        assert_eq!(folder.current(), Some(c.as_path()));
+
+        // 删除末尾：游标前移到最后一张
+        let (changed, present) = folder.replace_files(vec![a.clone()]);
+        assert!(changed && !present);
+        assert_eq!(folder.index, 0);
+        assert_eq!(folder.current(), Some(a.as_path()));
     }
 
     #[test]

@@ -21,6 +21,7 @@ mod cache;
 #[cfg(windows)]
 mod com;
 mod decode;
+mod dir_watch;
 mod folder;
 mod log;
 mod menu;

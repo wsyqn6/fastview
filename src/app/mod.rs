@@ -27,6 +27,7 @@ mod status;
 pub(crate) mod theme;
 mod thumbs;
 mod titlebar;
+mod watch;
 mod widgets;
 mod window_fit;
 
@@ -181,6 +182,11 @@ pub struct Spike {
     cursor_deadline: Option<Instant>,
     /// 光标自动隐藏定时器代数：作废旧的等待任务
     cursor_timer_gen: u64,
+    /// 当前目录监听线程与监听的目录
+    dir_watcher: Option<crate::dir_watch::Watcher>,
+    watch_dir: Option<PathBuf>,
+    /// 监听代数：切换目录后丢弃旧的刷新任务
+    watch_gen: u64,
 }
 
 impl Spike {
@@ -269,6 +275,9 @@ impl Spike {
             cursor_pos: None,
             cursor_deadline: None,
             cursor_timer_gen: 0,
+            dir_watcher: None,
+            watch_dir: None,
+            watch_gen: 0,
         }
     }
 

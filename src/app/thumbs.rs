@@ -1,6 +1,6 @@
 //! 缩略图条：加载系统缩略图、横向排布、点击切换
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,17 +46,18 @@ fn display_size(image: &RenderImage) -> (f32, f32) {
 
 impl Spike {
     /// 让目录列表跟上当前文件：同目录只移动游标，换目录则重扫并重载缩略图
-    pub(super) fn sync_folder(
-        &mut self,
-        path: &std::path::Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn sync_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let watch_dir = if self.archive.is_none() {
+            path.parent().map(Path::to_path_buf)
+        } else {
+            None
+        };
         let parent = path.parent();
         if let Some(folder) = self.folder.as_mut()
             && Some(folder.dir.as_path()) == parent
         {
             folder.select(path);
+            self.sync_dir_watch(watch_dir, cx);
             return;
         }
 
@@ -69,6 +70,7 @@ impl Spike {
         self.thumb_failed.clear();
         self.thumb_wanted = (0, 0);
         self.folder = folder::Folder::scan(path);
+        self.sync_dir_watch(watch_dir, cx);
 
         // 加载由 render 按可视区驱动，这里不再一次性解整目录
         if self.show_thumbs {
@@ -109,11 +111,11 @@ impl Spike {
 
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        this.thumb_pending.remove(&path);
-                        // 已换目录，丢弃结果
+                        // 已换目录或列表已刷新，丢弃结果且不碰新任务状态
                         if this.thumb_gen != generation {
                             return false;
                         }
+                        this.thumb_pending.remove(&path);
                         let Some(buffer) = buffer else {
                             // 没有系统缩略图：记下来，避免每帧重试
                             this.thumb_failed.insert(path.clone());
@@ -135,7 +137,11 @@ impl Spike {
                     .flatten();
             }
 
-            let _ = this.update(cx, |this, _| this.thumb_loading = false);
+            let _ = this.update(cx, |this, _| {
+                if this.thumb_gen == generation {
+                    this.thumb_loading = false;
+                }
+            });
             if loaded > 0 {
                 crate::spike_log!(
                     "[SPIKE] thumbnails +{loaded} in {} ms",
