@@ -11,7 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 鼠标侧键（后退/前进）切换上一张/下一张
 - 设置新增「鼠标滚轮」：默认翻页（`Ctrl+滚轮` 以光标缩放），可切回滚轮缩放（`Ctrl+滚轮` 翻页）
 - 键盘补充 `PgUp`/`PgDn` 翻页、`Home`/`End` 首末张；按住 `Space` 显示抓手光标（左键拖动平移）
-- 切图 120ms 淡入；补档清晰时旧纹理垫底交叉淡入；首次开图、旋转、降档与动图不过渡，动画结束即停帧
 
 ## [0.5.0] - 2026-12-16
 

@@ -1,9 +1,9 @@
 //! 内容区：图片绘制与缩放 / 平移交互
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, CursorStyle, Context, MouseButton, MouseDownEvent,
-    MouseMoveEvent, NavigationDirection, ObjectFit, ScrollDelta, ScrollEvent, Size, Window,
-    WindowControlArea, div, ease_out_quint, img, point, prelude::*, px,
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    NavigationDirection, ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea,
+    div, img, point, prelude::*, px,
 };
 
 use super::Spike;
@@ -174,7 +174,7 @@ impl Spike {
         area.into_any_element()
     }
 
-    /// 图片层：按当前缩放/平移放置；过渡期补档旧纹理垫底，新纹理淡入
+    /// 图片层：按当前缩放/平移放置
     fn render_image_layer(
         &self,
         image: &viewer::LoadedImage,
@@ -184,38 +184,18 @@ impl Spike {
         let base = image.logical_size(scale_factor);
         let bounds = self.view.image_bounds(view, base);
 
-        let mut layer = div()
+        div()
             .absolute()
             .left(bounds.origin.x)
             .top(bounds.origin.y)
             .w(bounds.size.width)
-            .h(bounds.size.height);
-        if let Some((underlay, _)) = &self.image_underlay {
-            layer = layer.child(
-                div().absolute().inset_0().child(
-                    img(underlay.clone())
-                        .object_fit(ObjectFit::Fill)
-                        .size_full(),
-                ),
-            );
-        }
-        let current = div().absolute().inset_0().child(
-            img(image.image.clone())
-                .object_fit(ObjectFit::Fill)
-                .size_full(),
-        );
-        let current = if self.fade_active {
-            current
-                .with_animation(
-                    ("image-fade", self.fade_seq),
-                    Animation::new(super::IMAGE_FADE).with_easing(ease_out_quint()),
-                    |el, t| el.opacity(t),
-                )
-                .into_any_element()
-        } else {
-            current.into_any_element()
-        };
-        layer.child(current).into_any_element()
+            .h(bounds.size.height)
+            .child(
+                img(image.image.clone())
+                    .object_fit(ObjectFit::Fill)
+                    .size_full(),
+            )
+            .into_any_element()
     }
 
     /// 无图 / 加载中 / 出错时的占位
