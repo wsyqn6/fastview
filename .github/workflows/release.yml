@@ -8,6 +8,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# 同一 tag 的重复触发串行执行，避免并发发布互相踩
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # 构建与发布放在同一 job：省掉 artifact 上传/下载与额外的 runner
   # 保留 job id `release-windows`，沿用已有 rust-cache 键
@@ -19,13 +24,15 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Update version
         shell: pwsh
@@ -41,7 +48,7 @@ jobs:
         run: Compress-Archive -Path "target\release\fastview.exe" -DestinationPath "target\release\fastview-windows-x86_64.zip"
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2.0.8
+        uses: softprops/action-gh-release@v3.0.6
         with:
           files: target/release/fastview-windows-x86_64.zip
           draft: false

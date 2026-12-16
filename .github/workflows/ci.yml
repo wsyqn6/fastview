@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # main 只由 explore/gpui 快进合入，代码已在 explore/gpui 验证过，不再重复跑
   push:
-    branches: [ main, explore/gpui ]
+    branches: [ explore/gpui ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -24,20 +25,25 @@ jobs:
     name: Check & Test
     runs-on: windows-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
-
+      # 格式检查最便宜，放在恢复缓存之前，失败可早退
       - name: Check formatting
         run: cargo fmt --check
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Run Clippy (includes cargo check)
         run: cargo clippy --all-targets -- -D warnings
