@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 ### Added
 - 支持播放 GIF 动图：全部帧在后台解出并按显示尺寸缩放，按帧延时循环播放；上限 240 帧 / 48 MB，延时 <20 ms 的帧按 100 ms 处理
 - 双击在「适应」与「100%」间切换，光标下的点保持不动；小图（适应即 100%）改为切「填充」，避免双击无反应
