@@ -34,7 +34,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, ExternalPaths, FileDropEvent, FocusHandle,
@@ -53,6 +53,8 @@ pub use boot::run;
 
 /// 图片纹理缓存预算：够存 6~8 张 4K 的 1/1，或 20 张以上的 1/2
 const IMAGE_BUDGET: usize = 192 * 1024 * 1024;
+/// 切图 / 补档的淡入时长：只在这段时间内产生动画帧
+const IMAGE_FADE: Duration = Duration::from_millis(120);
 
 /// 应用状态
 pub struct Spike {
@@ -73,6 +75,12 @@ pub struct Spike {
     _visibility_sub: Option<Subscription>,
     /// 当前图片与查看状态
     image: Option<viewer::LoadedImage>,
+    /// 图片淡入进行中（切图 / 补档）；空闲时不产生动画帧
+    fade_active: bool,
+    /// 淡入动画序号：每次过渡自增，驱动重放
+    fade_seq: u64,
+    /// 补档时垫在下面的旧纹理（与当前图同几何）；bool 表示淡入结束后需显式回收
+    image_underlay: Option<(Arc<RenderImage>, bool)>,
     view: viewer::ViewState,
     loading: bool,
     error: Option<String>,
@@ -205,6 +213,9 @@ impl Spike {
             _appearance_sub: None,
             _visibility_sub: None,
             image: None,
+            fade_active: false,
+            fade_seq: 0,
+            image_underlay: None,
             view: viewer::ViewState::default(),
             loading: false,
             error: None,

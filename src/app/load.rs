@@ -700,6 +700,7 @@ impl Spike {
                     animation: None,
                 },
                 window,
+                cx,
             );
             self.view = viewer::ViewState::default();
             cx.notify();
@@ -800,6 +801,7 @@ impl Spike {
                 animation: None,
             },
             window,
+            cx,
         );
         if changed {
             self.touch_status(cx);
@@ -868,17 +870,75 @@ impl Spike {
     ///
     /// 两者都不在缓存里（`tier=None`），不会随淘汰释放，必须在这里 `drop_image`，
     /// 否则 gpui atlas 会一直留着那几张纹理。
-    fn set_image(&mut self, next: viewer::LoadedImage, window: &mut Window) {
-        if let Some(old) = self.image.take() {
-            if let Some(animation) = old.animation {
-                for frame in animation.frames {
-                    let _ = window.drop_image(frame);
+    ///
+    /// 过渡规则见 [`fade_kind`]；占位缩略图垫底时延后到淡入结束回收。
+    fn set_image(
+        &mut self,
+        next: viewer::LoadedImage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.image.take();
+        self.clear_underlay(window);
+
+        let kind = previous
+            .as_ref()
+            .map_or(FadeKind::None, |old| fade_kind(old, &next));
+        if let Some(old) = previous {
+            match kind {
+                FadeKind::Cross { defer_drop } => {
+                    self.image_underlay = Some((Arc::clone(&old.image), defer_drop));
                 }
-            } else if old.tier.is_none() {
-                let _ = window.drop_image(old.image);
+                _ => {
+                    if let Some(animation) = old.animation {
+                        for frame in animation.frames {
+                            let _ = window.drop_image(frame);
+                        }
+                    } else if old.tier.is_none() {
+                        let _ = window.drop_image(old.image);
+                    }
+                }
             }
         }
         self.image = Some(next);
+        if kind != FadeKind::None {
+            self.fade_active = true;
+            self.fade_seq = self.fade_seq.wrapping_add(1);
+            self.start_fade_timer(cx);
+        } else {
+            // 不过渡的新图应立即全不透明；旧过渡的定时器会在后续检查中自行退出
+            self.fade_active = false;
+        }
+    }
+
+    /// 回收垫底过渡纹理：只有占位缩略图这类不进缓存的纹理需要显式 drop
+    fn clear_underlay(&mut self, window: &mut Window) {
+        if let Some((texture, drop_after)) = self.image_underlay.take()
+            && drop_after
+        {
+            let _ = window.drop_image(texture);
+        }
+    }
+
+    /// 淡入时长到达后移除垫底纹理并停掉过渡态（动画帧随之停止）
+    fn start_fade_timer(&mut self, cx: &mut Context<Self>) {
+        let seq = self.fade_seq;
+        cx.spawn(async move |this, cx| {
+            // 多等一帧，确保不透明度到 1 之后再撤掉垫底纹理
+            cx.background_executor()
+                .timer(super::IMAGE_FADE + Duration::from_millis(16))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if this.fade_seq != seq || !this.fade_active {
+                    return;
+                }
+                this.fade_active = false;
+                this.clear_underlay(window);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 上屏并写入缓存：`self.image` 与缓存持有同一个 `Arc`
@@ -937,6 +997,7 @@ impl Spike {
                 animation,
             },
             window,
+            cx,
         );
         if changed {
             // 换图后重新显示状态栏，并重置自动淡出计时
@@ -1307,9 +1368,74 @@ impl Spike {
     }
 }
 
+/// 上屏过渡类型：决定是否淡入、是否把旧纹理垫在下面
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FadeKind {
+    /// 不播放动画（首次开图、旋转、降档、动图）
+    None,
+    /// 只让新图淡入（切图）
+    In,
+    /// 旧纹理垫底交叉淡入（补档 / 占位→真图）；`defer_drop` 表示旧纹理需延迟回收
+    Cross { defer_drop: bool },
+}
+
+/// 判定旧图 → 新图的过渡
+///
+/// - 切图（路径变化）：只让新图淡入，旧图立即清理；
+/// - 同图同角度换纹理：更清晰的档位（补档）或占位缩略图升级才交叉淡入；
+/// - 降档、旋转改几何、动图不走过渡。
+fn fade_kind(old: &viewer::LoadedImage, next: &viewer::LoadedImage) -> FadeKind {
+    // 动图换帧不走过渡：淡入中的首帧会随帧重绘反复起动画
+    if old.animation.is_some() || next.animation.is_some() {
+        return FadeKind::None;
+    }
+    if old.path != next.path {
+        return FadeKind::In;
+    }
+    let same_geometry = old.rotation == next.rotation;
+    if !same_geometry {
+        return FadeKind::None;
+    }
+    if old.tier.is_none() && next.tier.is_some() {
+        return FadeKind::Cross { defer_drop: true };
+    }
+    let sharpen = old
+        .tier
+        .is_some_and(|old_tier| next.tier.is_some_and(|next_tier| next_tier < old_tier));
+    if sharpen {
+        FadeKind::Cross { defer_drop: false }
+    } else {
+        FadeKind::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::prefetch_deltas;
+    use super::{FadeKind, fade_kind, prefetch_deltas};
+    use crate::decode::{ImageMeta, Rotation, ScalePlan, Tier};
+    use crate::viewer::LoadedImage;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn loaded(path: &str, rotation: Rotation, tier: Option<Tier>) -> LoadedImage {
+        let meta = ImageMeta {
+            storage: (4000, 3000),
+            orientation: image::metadata::Orientation::NoTransforms,
+            plan: ScalePlan::Dct,
+        };
+        let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
+        LoadedImage {
+            path: PathBuf::from(path),
+            image: Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buffer)])),
+            meta,
+            pixel_size: (4000, 3000),
+            tex_width: 1000,
+            tier,
+            rotation,
+            scalable: true,
+            animation: None,
+        }
+    }
 
     #[test]
     fn prefetch_follows_page_direction() {
@@ -1318,5 +1444,41 @@ mod tests {
         assert_eq!(prefetch_deltas(-1), vec![-1, -2, 1]);
         // 首次打开没有方向信息，只补前后各一张
         assert_eq!(prefetch_deltas(0), vec![-1, 1]);
+    }
+
+    #[test]
+    fn fade_kind_covers_switch_sharpen_rotate_and_placeholder() {
+        let coarse = loaded("a.jpg", Rotation::None, Some(Tier(2)));
+        let fine = loaded("a.jpg", Rotation::None, Some(Tier(1)));
+        let other = loaded("b.jpg", Rotation::None, Some(Tier(2)));
+        let rotated = loaded("a.jpg", Rotation::Cw90, Some(Tier(2)));
+        let placeholder = loaded("a.jpg", Rotation::None, None);
+
+        // 切图：只淡入新图
+        assert_eq!(fade_kind(&coarse, &other), FadeKind::In);
+        // 同图升档：旧纹理垫底，缓存纹理不用额外回收
+        assert_eq!(
+            fade_kind(&coarse, &fine),
+            FadeKind::Cross { defer_drop: false }
+        );
+        // 降档：不过渡，避免无意义动画帧
+        assert_eq!(fade_kind(&fine, &coarse), FadeKind::None);
+        // 旋转改几何：不交叉淡入
+        assert_eq!(fade_kind(&coarse, &rotated), FadeKind::None);
+        // 占位缩略图 → 真图：垫底且旧纹理延迟回收
+        assert_eq!(
+            fade_kind(&placeholder, &fine),
+            FadeKind::Cross { defer_drop: true }
+        );
+        // 动图（进或出）都不过渡
+        let mut gif = loaded("a.gif", Rotation::None, Some(Tier(2)));
+        gif.animation = Some(crate::viewer::Animation {
+            frames: vec![Arc::clone(&gif.image)],
+            delays: vec![std::time::Duration::from_millis(100)],
+            index: 0,
+        });
+        assert_eq!(fade_kind(&coarse, &gif), FadeKind::None);
+        assert_eq!(fade_kind(&gif, &other), FadeKind::None);
+        assert_eq!(fade_kind(&gif, &coarse), FadeKind::None);
     }
 }
