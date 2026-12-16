@@ -55,6 +55,9 @@ impl Spike {
             self.menu_seq = self.menu_seq.wrapping_add(1);
             Some(index)
         };
+        if self.open_menu.is_some() {
+            self.show_cursor();
+        }
         self.menu_selected = None;
         // 让 Esc 等按键事件仍然送到本窗口
         self.focus_handle.focus(window, cx);

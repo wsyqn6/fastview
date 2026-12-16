@@ -45,6 +45,7 @@ impl Spike {
         }
         self.help_open = false;
         self.info = None;
+        self.show_cursor();
         self.load_photo_info(path, cx);
     }
 

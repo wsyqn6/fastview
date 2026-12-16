@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    prelude::*, px, size,
+    App, Bounds, CursorHideMode, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
 
@@ -87,6 +87,8 @@ pub fn run() {
     let after_app_new = Instant::now();
 
     app.run(move |cx: &mut App| {
+        // 光标隐藏统一由空闲计时管理，关掉 gpui 自带的按键触发（否则字母键立刻隐藏、方向键不隐藏）
+        cx.set_cursor_hide_mode(CursorHideMode::Never);
         let after_app = Instant::now();
         #[cfg(windows)]
         if first_instance {

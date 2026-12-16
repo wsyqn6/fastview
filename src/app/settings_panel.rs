@@ -29,6 +29,7 @@ impl Spike {
         self.info = None;
         self.photo_info = None;
         self.settings_open = true;
+        self.show_cursor();
         cx.notify();
     }
 

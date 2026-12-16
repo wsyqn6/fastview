@@ -11,6 +11,7 @@
 //! - `boot`：窗口创建与事件循环入口
 
 mod boot;
+mod cursor_idle;
 mod help_panel;
 mod info_panel;
 mod keys;
@@ -38,8 +39,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, ExternalPaths, FileDropEvent, FocusHandle,
-    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point,
-    RenderImage, ScrollHandle, Size, Subscription, Window, div, prelude::*, px, size,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, RenderImage, ScrollHandle, Size, Subscription, Window, div, prelude::*, px,
+    size,
 };
 
 use self::settings::Settings;
@@ -173,6 +175,12 @@ pub struct Spike {
     status_deadline: Option<Instant>,
     /// 状态栏定时器代数：作废旧的等待任务
     status_timer_gen: u64,
+    /// 最近一次指针位置（窗口坐标），用于判断是否停留在图片区
+    cursor_pos: Option<Point<Pixels>>,
+    /// 光标自动隐藏截止时间（Some 表示计时任务在跑）
+    cursor_deadline: Option<Instant>,
+    /// 光标自动隐藏定时器代数：作废旧的等待任务
+    cursor_timer_gen: u64,
 }
 
 impl Spike {
@@ -258,6 +266,9 @@ impl Spike {
             status_seq: 0,
             status_deadline: None,
             status_timer_gen: 0,
+            cursor_pos: None,
+            cursor_deadline: None,
+            cursor_timer_gen: 0,
         }
     }
 
@@ -508,6 +519,8 @@ impl Spike {
                     let drag_reset = this.commit_opacity(window, cx);
                     // 拖文件时切走窗口可能收不到 drop exit，兜底清掉高亮
                     let drop_reset = std::mem::take(&mut this.drop_hover);
+                    // 失焦时恢复光标并停掉自动隐藏计时
+                    this.cancel_cursor_idle();
                     if alt_reset || space_reset || menu_closed || drag_reset || drop_reset {
                         cx.notify();
                     }
@@ -588,8 +601,15 @@ impl Render for Spike {
                     cx.notify();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.touch_cursor(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.touch_status(cx);
+                this.touch_cursor(event.position, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,

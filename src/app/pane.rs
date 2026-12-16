@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
-    NavigationDirection, ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea,
-    div, img, point, prelude::*, px,
+    NavigationDirection, ObjectFit, ScrollDelta, ScrollEvent, Size, Window, WindowControlArea, div,
+    img, point, prelude::*, px,
 };
 
 use super::Spike;
@@ -38,6 +38,7 @@ impl Spike {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.touch_cursor(event.position, cx);
                     // 双击在「适应」与「100%」间切换（小图切「填充」）
                     if event.click_count == 2 && this.image.is_some() {
                         let view = this.view_size(window);
@@ -89,16 +90,18 @@ impl Spike {
             // 鼠标侧键：后退上一张、前进下一张
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.touch_status(cx);
+                    this.touch_cursor(event.position, cx);
                     this.step_image(false, window, cx);
                     cx.notify();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.touch_status(cx);
+                    this.touch_cursor(event.position, cx);
                     this.step_image(true, window, cx);
                     cx.notify();
                 }),
@@ -108,6 +111,7 @@ impl Spike {
                     return;
                 }
                 this.touch_status(cx);
+                this.touch_cursor(event.position, cx);
                 let dy = match event.delta {
                     ScrollDelta::Pixels(delta) => f32::from(delta.y),
                     // gpui 在 Windows 上报 8 行/格；11px/行 ⇒ 一格 exp(8×11×0.0025)≈1.25，与 +/- 一致

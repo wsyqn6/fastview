@@ -182,6 +182,7 @@ pub(super) fn render(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.touch_cursor(event.position, cx);
                 this.minimap_drag = true;
                 this.navigate_minimap(event.position, window, cx);
             }),

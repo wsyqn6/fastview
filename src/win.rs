@@ -7,7 +7,7 @@
 //! 内容跟住窗口位置。只在拖动/缩放期间临时关掉后台模糊，避免每帧重采样背景。
 
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND as SubclassHwnd, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{
@@ -28,10 +28,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, ICON_BIG, ICON_SMALL, IsZoomed,
-    LoadIconW, SW_MAXIMIZE, SW_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindowAsync, WM_SETICON, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IsZoomed, LoadCursorW, LoadIconW, SW_MAXIMIZE, SW_NORMAL, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_SETCURSOR, WM_SETICON,
+    WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 use crate::app::theme::{TITLEBAR_HEIGHT, WINDOW_BUTTON_WIDTH};
@@ -148,6 +149,11 @@ static ACTIVE_BACKDROP: AtomicU32 = AtomicU32::new(DWMSBT_NONE);
 static LEGACY_ACCENT_STATE: AtomicU32 = AtomicU32::new(ACCENT_DISABLED);
 /// 是否处于系统 size/move 循环
 static SIZE_MOVE_ACTIVE: AtomicU32 = AtomicU32::new(0);
+/// 空闲自动隐藏是否生效（鼠标移动后由 WM_SETCURSOR 解除）
+static CURSOR_IDLE_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// 隐藏时的物理鼠标坐标，用来判断鼠标是否移动
+static CURSOR_IDLE_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static CURSOR_IDLE_Y: AtomicI32 = AtomicI32::new(i32::MIN);
 
 /// 窗口背景材质
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +286,30 @@ pub fn set_legacy_accent(hwnd: HWND, acrylic: bool) {
     set_accent_policy(hwnd, effective);
 }
 
+/// 空闲隐藏光标：记住当前位置并清空当前光标；移动后由 WM_SETCURSOR 恢复
+pub fn hide_cursor_idle() {
+    let mut pos = SysPoint { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pos) } == 0 {
+        return;
+    }
+    CURSOR_IDLE_X.store(pos.x, Ordering::Relaxed);
+    CURSOR_IDLE_Y.store(pos.y, Ordering::Relaxed);
+    CURSOR_IDLE_HIDDEN.store(true, Ordering::Relaxed);
+    unsafe {
+        SetCursor(core::ptr::null_mut());
+    }
+}
+
+/// 立即恢复空闲隐藏的光标（浮层打开 / 失焦 / 点击 / 滚轮等）
+pub fn show_cursor_idle() {
+    if CURSOR_IDLE_HIDDEN.swap(false, Ordering::Relaxed) {
+        unsafe {
+            let arrow = LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
+            SetCursor(arrow);
+        }
+    }
+}
+
 /// 安装边框与材质钩子
 ///
 /// gpui 开窗时以 `is_resizable=false` 量到零 `border_offset`；这里再加回
@@ -326,6 +356,22 @@ unsafe extern "system" fn window_frame_proc(
     match msg {
         WM_ENTERSIZEMOVE => pause_backdrop(raw),
         WM_EXITSIZEMOVE | WM_CANCELMODE => resume_backdrop(raw),
+        WM_SETCURSOR => {
+            if CURSOR_IDLE_HIDDEN.load(Ordering::Relaxed) {
+                let hit = (lparam.0 as usize) & 0xffff;
+                let mut pos = SysPoint { x: 0, y: 0 };
+                let moved = unsafe { GetCursorPos(&mut pos) } != 0
+                    && (pos.x != CURSOR_IDLE_X.load(Ordering::Relaxed)
+                        || pos.y != CURSOR_IDLE_Y.load(Ordering::Relaxed));
+                if hit == HTCLIENT as usize && !moved {
+                    unsafe {
+                        SetCursor(core::ptr::null_mut());
+                    }
+                    return LRESULT(1);
+                }
+                CURSOR_IDLE_HIDDEN.store(false, Ordering::Relaxed);
+            }
+        }
         WM_NCDESTROY => {
             resume_backdrop(raw);
             unsafe {

@@ -173,6 +173,8 @@ pub(super) async fn decode_task(
 impl Spike {
     /// 打开文件对话框（系统原生），选中后在后台解码
     pub(super) fn open_file(&mut self, cx: &mut Context<Self>) {
+        // 系统文件对话框需要可见光标，避免空闲隐藏带进去
+        self.show_cursor();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -633,12 +635,7 @@ impl Spike {
     }
 
     /// 跳到目录第一张 / 最后一张
-    pub(super) fn jump_image(
-        &mut self,
-        last: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn jump_image(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
         let path = {
             let Some(folder) = self.folder.as_mut() else {
                 return;

@@ -38,7 +38,10 @@ const LEFT: &[(TextKey, &[(TextKey, KeyLabel)])] = &[
             (TextKey::ActRotateCw, KeyLabel::Raw("R")),
             (TextKey::ActRotateCcw, KeyLabel::Raw("Shift+R")),
             (TextKey::ActZoom, KeyLabel::Raw("+ / -")),
-            (TextKey::ActZoomCursor, KeyLabel::I18n(TextKey::KeyWheelCtrl)),
+            (
+                TextKey::ActZoomCursor,
+                KeyLabel::I18n(TextKey::KeyWheelCtrl),
+            ),
             (TextKey::ActStep, KeyLabel::Raw("← / → / PgUp / PgDn")),
             (TextKey::ActWheelPage, KeyLabel::I18n(TextKey::KeyWheel)),
             (TextKey::ActFirstLast, KeyLabel::Raw("Home / End")),
@@ -80,6 +83,7 @@ impl Spike {
         self.info = None;
         self.photo_info = None;
         self.help_open = true;
+        self.show_cursor();
         cx.notify();
     }
 
