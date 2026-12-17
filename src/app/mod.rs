@@ -93,6 +93,10 @@ pub struct Spike {
     last_step: isize,
     /// 上次上屏时的目录与序号，用来推导翻页方向
     last_index: (Option<PathBuf>, usize),
+    /// 上次翻页导航时刻：连续翻页据此合并解码
+    last_nav_at: Option<Instant>,
+    /// 导航序号：延迟解码任务据此作废过期请求
+    nav_seq: u64,
     /// 当前 zip 的临时解压目录；切换来源时自动清理
     archive: Option<archive::Archive>,
     /// 窗口跟随图片：用户改过窗口尺寸后本会话停用
@@ -229,6 +233,8 @@ impl Spike {
             folder: None,
             last_step: 0,
             last_index: (None, 0),
+            last_nav_at: None,
+            nav_seq: 0,
             archive: None,
             window_fit_enabled: auto_window_size,
             last_auto_size: None,

@@ -2,7 +2,7 @@
 //!
 //! 所有解码都在后台执行，主线程只负责换纹理与回收过期纹理。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,16 @@ use crate::{folder, viewer};
 
 /// 等启动预解码的上限：正常一次解码就够，超过就当它失败，别再卡着首图
 const PRELOAD_WAIT: Duration = Duration::from_secs(3);
+
+/// 距上次翻页小于该间隔视为连续翻页（键盘重复约 33 ms、快速滚轮 40–50 ms）
+const NAV_BURST_GAP: Duration = Duration::from_millis(150);
+/// 连续翻页无缓存时等这么久没新翻页，再解最后一张
+const NAV_SETTLE: Duration = Duration::from_millis(48);
+
+/// 距上次导航的间隔是否属于连续翻页
+fn is_burst_gap(gap: Option<Duration>) -> bool {
+    gap.is_some_and(|gap| gap < NAV_BURST_GAP)
+}
 
 /// 后台 probe + 解码的结果
 pub(super) struct Decoded {
@@ -462,6 +472,7 @@ impl Spike {
         cx: &mut Context<Self>,
         fit_window: bool,
     ) {
+        self.nav_seq = self.nav_seq.wrapping_add(1);
         self.load_id = self.load_id.wrapping_add(1);
         let load_id = self.load_id;
         self.loading = true;
@@ -618,6 +629,58 @@ impl Spike {
         .detach();
     }
 
+    /// 翻页导航：缓存命中或单次翻页立即解码；连续翻页未命中时合并，只解最后一张
+    fn navigate_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let burst = is_burst_gap(self.last_nav_at.map(|last| now.duration_since(last)));
+        self.last_nav_at = Some(now);
+        self.nav_seq = self.nav_seq.wrapping_add(1);
+        let seq = self.nav_seq;
+
+        // 立即更新游标、标题栏序号与缩略图高亮，不等解码
+        self.sync_folder(&path, window, cx);
+        self.note_step_direction();
+        self.load_id = self.load_id.wrapping_add(1);
+        self.error = None;
+
+        if !burst || self.has_cached_fit(&path, window) {
+            self.open_path(path, window, cx, false);
+            return;
+        }
+
+        self.loading = true;
+        self.sharpen = None;
+        self.sharpen_failed = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAV_SETTLE).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.nav_seq != seq {
+                    return;
+                }
+                let current = this.folder.as_ref().and_then(|folder| folder.current());
+                if current == Some(path.as_path()) {
+                    this.open_path(path, window, cx, false);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 当前视口下是否已有可上屏的缓存纹理（同 `open_path` 的命中条件）
+    fn has_cached_fit(&mut self, path: &Path, window: &Window) -> bool {
+        if decode::is_animated(path) {
+            return false;
+        }
+        let Some(meta) = self.cache.meta(path) else {
+            return false;
+        };
+        let need_px = self.fit_need_px(&meta, window);
+        let tier = decode::Tier::covering(&meta, Rotation::None, need_px);
+        self.cache.available(path, Rotation::None, tier).is_some()
+    }
+
     /// 上一张 / 下一张（循环）
     pub(super) fn step_image(
         &mut self,
@@ -631,7 +694,7 @@ impl Spike {
         let Some(path) = folder.step(forward).map(|path| path.to_path_buf()) else {
             return;
         };
-        self.open_path(path, window, cx, false);
+        self.navigate_to(path, window, cx);
     }
 
     /// 跳到目录第一张 / 最后一张
@@ -653,7 +716,7 @@ impl Spike {
         let Some(path) = path else {
             return;
         };
-        self.open_path(path, window, cx, false);
+        self.navigate_to(path, window, cx);
     }
 
     /// 旋转当前图片；切图时角度会重置为 0°
@@ -673,6 +736,7 @@ impl Spike {
         self.touch_status(cx);
 
         // 任何旋转都作废旧任务；连续按 R 时只保留最后一次
+        self.nav_seq = self.nav_seq.wrapping_add(1);
         self.rotate_id = self.rotate_id.wrapping_add(1);
         let rotate_id = self.rotate_id;
 
@@ -1320,7 +1384,8 @@ impl Spike {
 
 #[cfg(test)]
 mod tests {
-    use super::prefetch_deltas;
+    use super::{NAV_BURST_GAP, is_burst_gap, prefetch_deltas};
+    use std::time::Duration;
 
     #[test]
     fn prefetch_follows_page_direction() {
@@ -1329,5 +1394,13 @@ mod tests {
         assert_eq!(prefetch_deltas(-1), vec![-1, -2, 1]);
         // 首次打开没有方向信息，只补前后各一张
         assert_eq!(prefetch_deltas(0), vec![-1, 1]);
+    }
+
+    #[test]
+    fn burst_gap_merges_rapid_pages_only() {
+        assert!(!is_burst_gap(None));
+        assert!(is_burst_gap(Some(Duration::from_millis(33))));
+        assert!(is_burst_gap(Some(NAV_BURST_GAP - Duration::from_millis(1))));
+        assert!(!is_burst_gap(Some(NAV_BURST_GAP)));
     }
 }
