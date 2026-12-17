@@ -23,6 +23,8 @@ pub const THUMB_BATCH_MS: u128 = 120;
 pub const DIR_SCAN_MS: u128 = 50;
 /// 一张预取图；正常 30–40 ms，只记录超时的
 pub const PREFETCH_MS: u128 = 120;
+/// 一次连续翻页低清预览（probe + 内嵌缩略图 / WIC 1/8 兜底）；只记录超时的
+pub const PREVIEW_MS: u128 = 60;
 
 /// 耗时是否超过预算（`log` 标 `SLOW` 的判定，调用方也可用来跳过常规样本）
 pub fn over_budget(elapsed: Duration, budget_ms: u128) -> bool {

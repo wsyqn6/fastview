@@ -31,6 +31,17 @@ fn is_burst_gap(gap: Option<Duration>) -> bool {
     gap.is_some_and(|gap| gap < NAV_BURST_GAP)
 }
 
+/// 一次翻页爆发的统计：结束后打一行汇总，不逐页刷日志
+#[derive(Default)]
+pub(super) struct BurstStats {
+    pages: u32,
+    previews_requested: u32,
+    previews_shown: u32,
+    previews_missing: u32,
+    previews_dropped: u32,
+    previews_slowest_ms: u128,
+}
+
 /// 后台 probe + 解码的结果
 pub(super) struct Decoded {
     pub(super) meta: ImageMeta,
@@ -473,6 +484,7 @@ impl Spike {
         fit_window: bool,
     ) {
         self.nav_seq = self.nav_seq.wrapping_add(1);
+        self.preview_target = None;
         self.load_id = self.load_id.wrapping_add(1);
         let load_id = self.load_id;
         self.loading = true;
@@ -634,8 +646,14 @@ impl Spike {
         let now = Instant::now();
         let burst = is_burst_gap(self.last_nav_at.map(|last| now.duration_since(last)));
         self.last_nav_at = Some(now);
+        if !burst {
+            // 上一次爆发已结束（间隔超阈值）：先输出汇总再重新计数
+            self.flush_burst_stats();
+        }
+        self.burst.pages = self.burst.pages.saturating_add(1);
         self.nav_seq = self.nav_seq.wrapping_add(1);
         let seq = self.nav_seq;
+        self.arm_burst_flush(cx);
 
         // 立即更新游标、标题栏序号与缩略图高亮，不等解码
         self.sync_folder(&path, window, cx);
@@ -651,6 +669,7 @@ impl Spike {
         self.loading = true;
         self.sharpen = None;
         self.sharpen_failed = None;
+        self.request_preview(path.clone(), seq, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NAV_SETTLE).await;
@@ -666,6 +685,138 @@ impl Spike {
             .ok();
         })
         .detach();
+    }
+
+    /// 连续翻页未命中时先上低清占位（EXIF 内嵌缩略图）
+    ///
+    /// 单后台任务、只保留最新目标（latest-wins）：预览跟不上滚动时自动跳过中间页，
+    /// 不堆积任务。结果只在仍是当前导航时上屏，最终全清解码会替换它。
+    fn request_preview(&mut self, path: PathBuf, seq: u64, cx: &mut Context<Self>) {
+        self.burst.previews_requested = self.burst.previews_requested.saturating_add(1);
+        if self.preview_target.replace((path, seq)).is_some() {
+            self.burst.previews_dropped = self.burst.previews_dropped.saturating_add(1);
+        }
+        if self.preview_busy {
+            return;
+        }
+        self.preview_busy = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = this
+                    .update(cx, |this, _| match this.preview_target.take() {
+                        Some(target) => Some(target),
+                        None => {
+                            this.preview_busy = false;
+                            None
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some((path, seq)) = next else {
+                    break;
+                };
+                let started = Instant::now();
+                let target = path.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let meta = decode::probe(&target).ok()?;
+                        // 优先 EXIF 内嵌缩略图（几毫秒）；没有就 WIC 1/8 最低档兜底
+                        let preview = decode::thumbnail(&target, &meta, decode::THUMB_SIDE)
+                            .or_else(|| {
+                                decode::load_preview(
+                                    &target,
+                                    &meta,
+                                    decode::Tier(8),
+                                    decode::Rotation::None,
+                                )
+                                .ok()
+                            })?;
+                        Some((meta, preview))
+                    })
+                    .await;
+                let elapsed = started.elapsed();
+                let millis = elapsed.as_millis();
+                if result.is_some() && crate::perf::over_budget(elapsed, crate::perf::PREVIEW_MS) {
+                    crate::perf_log!(
+                        "preview",
+                        elapsed,
+                        Some(crate::perf::PREVIEW_MS),
+                        "{}",
+                        folder::file_name(&path)
+                    );
+                }
+                let Some((meta, preview)) = result else {
+                    this.update(cx, |this, _| {
+                        this.burst.previews_missing = this.burst.previews_missing.saturating_add(1);
+                    })
+                    .ok();
+                    continue;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    this.burst.previews_slowest_ms = this.burst.previews_slowest_ms.max(millis);
+                    if this.nav_seq != seq || this.preview_target.is_some() {
+                        this.burst.previews_dropped = this.burst.previews_dropped.saturating_add(1);
+                        return;
+                    }
+                    this.burst.previews_shown = this.burst.previews_shown.saturating_add(1);
+                    this.view = viewer::ViewState::default();
+                    this.present_thumb(path, meta, preview, window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 等导航静默一个爆发间隔后输出本轮汇总；连续翻页只挂一个监听任务
+    fn arm_burst_flush(&mut self, cx: &mut Context<Self>) {
+        if self.burst_watch {
+            return;
+        }
+        self.burst_watch = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let mark = this.update(cx, |this, _| this.nav_seq).ok();
+                let Some(mark) = mark else {
+                    break;
+                };
+                cx.background_executor().timer(NAV_BURST_GAP).await;
+                let next = this
+                    .update(cx, |this, _| {
+                        if this.nav_seq != mark {
+                            return Some(this.nav_seq);
+                        }
+                        this.flush_burst_stats();
+                        this.burst_watch = false;
+                        None
+                    })
+                    .ok()
+                    .flatten();
+                if next.is_none() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 翻页爆发结束时输出一行汇总并清零
+    fn flush_burst_stats(&mut self) {
+        let stats = std::mem::take(&mut self.burst);
+        if stats.pages < 2 && stats.previews_requested == 0 {
+            return;
+        }
+        crate::perf_event!(
+            "burst",
+            "pages {} · preview {} shown {} missing {} dropped {} slowest {} ms",
+            stats.pages,
+            stats.previews_requested,
+            stats.previews_shown,
+            stats.previews_missing,
+            stats.previews_dropped,
+            stats.previews_slowest_ms
+        );
     }
 
     /// 当前视口下是否已有可上屏的缓存纹理（同 `open_path` 的命中条件）
@@ -737,6 +888,7 @@ impl Spike {
 
         // 任何旋转都作废旧任务；连续按 R 时只保留最后一次
         self.nav_seq = self.nav_seq.wrapping_add(1);
+        self.preview_target = None;
         self.rotate_id = self.rotate_id.wrapping_add(1);
         let rotate_id = self.rotate_id;
 
@@ -902,7 +1054,8 @@ impl Spike {
         );
     }
 
-    /// 上屏启动占位：缩略图不是档位（`tier=None`），既不进缓存也不触发换档
+    /// 上屏占位（启动缩略图 / 连续翻页低清预览）：不是档位（`tier=None`），
+    /// 既不进缓存也不触发换档
     fn present_thumb(
         &mut self,
         path: PathBuf,
@@ -911,12 +1064,15 @@ impl Spike {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::spike_log!(
-            "[SPIKE] placeholder {}x{} · {}",
-            preview.width(),
-            preview.height(),
-            folder::file_name(&path)
-        );
+        if self.image.is_none() {
+            crate::perf_event!(
+                "placeholder",
+                "{} {}x{}",
+                folder::file_name(&path),
+                preview.width(),
+                preview.height()
+            );
+        }
         let texture = viewer::texture(preview);
         self.present_with(
             path,

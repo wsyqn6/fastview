@@ -97,6 +97,14 @@ pub struct Spike {
     last_nav_at: Option<Instant>,
     /// 导航序号：延迟解码任务据此作废过期请求
     nav_seq: u64,
+    /// 连续翻页低清预览：是否有预览任务在跑（单任务，避免并发堆积）
+    preview_busy: bool,
+    /// 等待预览的最新目标（路径 + 导航序号），只保留最后一个
+    preview_target: Option<(PathBuf, u64)>,
+    /// 本轮翻页爆发的统计（结束时一行汇总）
+    burst: load::BurstStats,
+    /// 是否已有爆发结束监视线程在等静默
+    burst_watch: bool,
     /// 当前 zip 的临时解压目录；切换来源时自动清理
     archive: Option<archive::Archive>,
     /// 窗口跟随图片：用户改过窗口尺寸后本会话停用
@@ -235,6 +243,10 @@ impl Spike {
             last_index: (None, 0),
             last_nav_at: None,
             nav_seq: 0,
+            preview_busy: false,
+            preview_target: None,
+            burst: load::BurstStats::default(),
+            burst_watch: false,
             archive: None,
             window_fit_enabled: auto_window_size,
             last_auto_size: None,
