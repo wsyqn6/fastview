@@ -143,9 +143,11 @@ impl Spike {
                 }
             });
             if loaded > 0 {
-                crate::spike_log!(
-                    "[SPIKE] thumbnails +{loaded} in {} ms",
-                    started.elapsed().as_millis()
+                crate::perf_log!(
+                    "thumbs",
+                    started.elapsed(),
+                    Some(crate::perf::THUMB_BATCH_MS),
+                    "+{loaded}"
                 );
             }
         })

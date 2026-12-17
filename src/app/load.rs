@@ -298,9 +298,11 @@ impl Spike {
             return;
         }
         self.first_image_logged = true;
-        crate::spike_log!(
-            "[SPIKE] first image ready after {} ms · {source}",
-            self.started_at.elapsed().as_millis()
+        crate::perf_log!(
+            "first-image",
+            self.started_at.elapsed(),
+            Some(crate::perf::FIRST_IMAGE_MS),
+            "{source}"
         );
     }
 
@@ -382,11 +384,13 @@ impl Spike {
         }
         self.log_first_image(source);
         self.maybe_fit_window(fit_window, window, cx);
-        crate::spike_log!(
-            "[SPIKE] {name} → {}x{} level 1/{level} via {backend} in {} ms, texture {}x{} {tex_mb:.2} MB{} · {source}",
+        crate::perf_log!(
+            "decode",
+            elapsed,
+            first_image.then_some(crate::perf::FIRST_IMAGE_MS),
+            "{name} {}x{} 1/{level} {backend} texture {}x{} {tex_mb:.2} MB{} · {source}",
             display.0,
             display.1,
-            elapsed.as_millis(),
             tex_size.0,
             tex_size.1,
             if animated { ", animated" } else { "" }
@@ -485,14 +489,7 @@ impl Spike {
         {
             let need_px = self.fit_need_px(&meta, window);
             let tier = decode::Tier::covering(&meta, Rotation::None, need_px);
-            if let Some((tier, width, texture)) = self.cache.available(&path, Rotation::None, tier)
-            {
-                crate::spike_log!(
-                    "[SPIKE] {} hit cache {width}px ({}x{})",
-                    folder::file_name(&path),
-                    meta.storage.0,
-                    meta.storage.1
-                );
+            if let Some((tier, _, texture)) = self.cache.available(&path, Rotation::None, tier) {
                 self.loading = false;
                 self.view = viewer::ViewState::default();
                 let first_image = !self.first_image_logged;
@@ -504,9 +501,10 @@ impl Spike {
             }
         }
 
-        crate::spike_log!(
-            "[SPIKE] loading {} (viewport {}x{} @{}x)",
-            path.display(),
+        crate::perf_event!(
+            "open",
+            "{} viewport {}x{} @{}x",
+            folder::file_name(&path),
             viewport.0,
             viewport.1,
             scale_factor
@@ -516,6 +514,7 @@ impl Spike {
         cx.spawn(async move |this, cx| {
             // 排队期间已被更新的请求取代：直接跳过，不占后台解码线程
             if stale(&this, cx, load_id) {
+                crate::perf_event!("load-cancel", "{} queued", folder::file_name(&path));
                 return;
             }
 
@@ -598,8 +597,9 @@ impl Spike {
             };
 
             this.update_in(cx, |this, window, cx| {
-                // 已被更新的请求取代
+                // 已被更新的请求取代：已解完的结果白做，打点便于统计浪费
                 if this.load_id != load_id {
+                    crate::perf_event!("load-cancel", "{} decoded", folder::file_name(&path));
                     return;
                 }
                 this.loading = false;
@@ -708,10 +708,16 @@ impl Spike {
         // 即时旋转当前纹理：90° 像素重排 ~20ms，远快于重解全图 120ms
         // 走 present 让纹理纳入缓存管理（否则 atlas 无法回收）；档位沿用它在新
         // 角度下的实际宽度，下一帧 apply_step 会按目标角度继续补档。
+        let rotate_started = Instant::now();
         if let Some(rotated) = viewer::rotate_texture(&source, clockwise) {
             let rotated_width = rotated.size(0).width.0.max(0) as u32;
             let tier = decode::Tier::of_width(&meta, rotation, rotated_width);
-            crate::spike_log!("[SPIKE] {name} rotated to {rotation:?} (instant texture)");
+            crate::perf_log!(
+                "rotate",
+                rotate_started.elapsed(),
+                None,
+                "{name} {rotation:?}"
+            );
             self.view = viewer::ViewState::default();
             self.present(
                 path.clone(),
@@ -1122,11 +1128,16 @@ impl Spike {
                     for image in dropped {
                         let _ = window.drop_image(image);
                     }
-                    crate::spike_log!(
-                        "[SPIKE] prefetched {} {width}px in {} ms",
-                        folder::file_name(&path),
-                        started.elapsed().as_millis()
-                    );
+                    let elapsed = started.elapsed();
+                    if crate::perf::over_budget(elapsed, crate::perf::PREFETCH_MS) {
+                        crate::perf_log!(
+                            "prefetch",
+                            elapsed,
+                            Some(crate::perf::PREFETCH_MS),
+                            "{} {width}px",
+                            folder::file_name(&path)
+                        );
+                    }
                     cx.notify();
                 })
                 .ok();
@@ -1170,8 +1181,9 @@ impl Spike {
                 if Some(tier) == current {
                     return;
                 }
-                crate::spike_log!(
-                    "[SPIKE] {} switched to {width}px (need {need_px}px)",
+                crate::perf_event!(
+                    "tier-switch",
+                    "{} {width}px (need {need_px}px)",
                     folder::file_name(&path)
                 );
                 self.present_cached(path, meta, rotation, tier, texture, window, cx);
@@ -1218,17 +1230,16 @@ impl Spike {
         if let Some(meta) = known_meta
             && let Some((tier, width, texture)) = self.cache.available(&path, rotation, tier)
         {
-            crate::spike_log!(
-                "[SPIKE] {} sharpen hit cache {width}px",
-                folder::file_name(&path)
-            );
+            crate::perf_event!("sharpen-hit", "{} {width}px", folder::file_name(&path));
             self.sharpen = None;
             self.present_cached(path, meta, rotation, tier, texture, window, cx);
             return;
         }
 
-        crate::spike_log!(
-            "[SPIKE] sharpening to level 1/{} (need {need_px}px)",
+        crate::perf_event!(
+            "sharpen-start",
+            "{} 1/{} (need {need_px}px)",
+            folder::file_name(&path),
             tier.0
         );
 
@@ -1281,11 +1292,14 @@ impl Spike {
                         let tex_size = (preview.width(), preview.height());
                         let tex_mb = preview.byte_len() as f64 / 1_048_576.0;
                         let texture = viewer::texture(preview);
+                        let name = folder::file_name(&path).to_string();
                         this.present(path, meta, rotation, tier, texture, window, cx);
-                        crate::spike_log!(
-                            "[SPIKE] sharpened to level 1/{} in {} ms, texture {}x{} {tex_mb:.2} MB · {}",
+                        crate::perf_log!(
+                            "sharpen",
+                            elapsed,
+                            None,
+                            "{name} 1/{} {}x{} {tex_mb:.2} MB · {}",
                             tier.0,
-                            elapsed.as_millis(),
                             tex_size.0,
                             tex_size.1,
                             this.mem_usage()

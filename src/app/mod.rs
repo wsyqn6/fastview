@@ -394,8 +394,9 @@ impl Spike {
         if let Some(now) = rss {
             self.mem_logged_rss = now;
         }
-        crate::spike_log!(
-            "[SPIKE] memory after {} images · {}",
+        crate::perf_event!(
+            "memory",
+            "after {} images · {}",
             self.mem_log_count,
             self.mem_usage()
         );
@@ -409,9 +410,11 @@ impl Spike {
         let first_frame = !self.first_frame_logged;
         if first_frame {
             self.first_frame_logged = true;
-            crate::spike_log!(
-                "[SPIKE] first frame after {} ms · {}",
-                self.started_at.elapsed().as_millis(),
+            crate::perf_log!(
+                "first-frame",
+                self.started_at.elapsed(),
+                Some(crate::perf::FIRST_FRAME_MS),
+                "{}",
                 self.mem_usage()
             );
         }

@@ -82,9 +82,18 @@ impl Spike {
         let Some(dir) = self.watch_dir.clone() else {
             return;
         };
+        let scan_started = std::time::Instant::now();
         let Some(files) = folder::Folder::scan_files(&dir) else {
             return;
         };
+        crate::perf_log!(
+            "dir-scan",
+            scan_started.elapsed(),
+            Some(crate::perf::DIR_SCAN_MS),
+            "{} files · {}",
+            files.len(),
+            dir.display()
+        );
         if files.is_empty() {
             self.clear_refreshed_folder(window, cx);
             return;

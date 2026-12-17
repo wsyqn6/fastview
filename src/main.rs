@@ -26,6 +26,7 @@ mod folder;
 mod log;
 mod menu;
 mod metadata;
+mod perf;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

@@ -74,9 +74,12 @@ pub fn run() {
         let tx = preload_tx;
         let path = path.clone();
         let need = speculative_need();
-        crate::spike_log!(
-            "[SPIKE] preload started after {} ms",
-            started_at.elapsed().as_millis()
+        crate::perf_log!(
+            "preload-start",
+            started_at.elapsed(),
+            None,
+            "{}",
+            path.display()
         );
         std::thread::spawn(move || super::load::preload_task(path, need, tx));
     }
@@ -149,9 +152,11 @@ pub fn run() {
 
             let view = cx.new(|cx| Spike::new(hwnd, started_at, settings, cx));
             let after_view = Instant::now();
-            crate::spike_log!(
-                "[SPIKE] boot {} ms: settings {} · app_new {} · app_run {} · bounds {} · open_window {} · native {} · view {}",
-                after_view.duration_since(started_at).as_millis(),
+            crate::perf_log!(
+                "boot",
+                after_view.duration_since(started_at),
+                None,
+                "settings {} · app_new {} · app_run {} · bounds {} · open_window {} · native {} · view {}",
                 after_settings.duration_since(started_at).as_millis(),
                 after_app_new.duration_since(after_settings).as_millis(),
                 after_app.duration_since(after_app_new).as_millis(),
