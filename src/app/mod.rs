@@ -50,7 +50,7 @@ use self::theme::{Palette, THUMB_BAR_HEIGHT, TITLEBAR_HEIGHT};
 use crate::text::{Text, TextKey};
 #[cfg(windows)]
 use crate::win;
-use crate::{archive, cache, decode, folder, metadata, viewer};
+use crate::{archive, cache, decode, folder, metadata, thumb, viewer};
 
 pub use boot::run;
 
@@ -101,6 +101,8 @@ pub struct Spike {
     preview_busy: bool,
     /// 等待预览的最新目标（路径 + 导航序号），只保留最后一个
     preview_target: Option<(PathBuf, u64)>,
+    /// 统一缩略图缓存：EXIF / Shell 共享 CPU 缓存，启动占位、缩略图条、连续翻页共用
+    previews: Arc<thumb::ThumbCache>,
     /// 本轮翻页爆发的统计（结束时一行汇总）
     burst: load::BurstStats,
     /// 是否已有爆发结束监视线程在等静默
@@ -202,7 +204,13 @@ pub struct Spike {
 }
 
 impl Spike {
-    fn new(hwnd: isize, started_at: Instant, settings: Settings, cx: &mut Context<Self>) -> Self {
+    fn new(
+        hwnd: isize,
+        started_at: Instant,
+        settings: Settings,
+        previews: Arc<thumb::ThumbCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         #[cfg(windows)]
         let accent = win::system_accent().unwrap_or(theme::DEFAULT_ACCENT);
         #[cfg(not(windows))]
@@ -245,6 +253,7 @@ impl Spike {
             nav_seq: 0,
             preview_busy: false,
             preview_target: None,
+            previews,
             burst: load::BurstStats::default(),
             burst_watch: false,
             archive: None,

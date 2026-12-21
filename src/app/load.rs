@@ -14,6 +14,7 @@ use super::window_fit;
 use crate::archive::{self, ExtractError};
 use crate::decode::{self, ImageMeta, Preview, Rotation};
 use crate::text::TextKey;
+use crate::thumb;
 #[cfg(windows)]
 use crate::win;
 use crate::{folder, viewer};
@@ -58,7 +59,7 @@ pub(super) struct Preloaded {
 
 /// 启动预解码的两段结果：大图先送缩略图占位，再送正式解码
 pub(super) enum PreloadMsg {
-    Thumb(PathBuf, ImageMeta, Preview),
+    Thumb(PathBuf, ImageMeta, Arc<thumb::Thumb>),
     Done(Preloaded),
 }
 
@@ -73,11 +74,16 @@ fn prefetch_deltas(step: isize) -> Vec<isize> {
     }
 }
 
-/// 启动预解码线程入口：先送内嵌缩略图，再送正式预览
+/// 启动预解码线程入口：缩略图与正式解码并行
 ///
-/// 缩略图几毫秒就能拿到，大图解码要几百毫秒。这里不设像素门槛：
-/// 小图的正式结果会与缩略图一起进队列，接收端确认「还没解完」才上占位。
-pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sender<PreloadMsg>) {
+/// 缩略图走统一缓存（EXIF 优先，缺失时 Shell 兜底），单独线程取图，不阻塞正式解码；
+/// 正式图先到则接收端忽略晚到的占位，绝不覆盖清晰图。
+pub(super) fn preload_task(
+    path: PathBuf,
+    need: Need,
+    tx: std::sync::mpsc::Sender<PreloadMsg>,
+    previews: Arc<thumb::ThumbCache>,
+) {
     let started = Instant::now();
     let meta = match decode::probe(&path) {
         Ok(meta) => meta,
@@ -90,9 +96,13 @@ pub(super) fn preload_task(path: PathBuf, need: Need, tx: std::sync::mpsc::Sende
         }
     };
 
-    if let Some(preview) = decode::thumbnail(&path, &meta, decode::THUMB_SIDE) {
-        let _ = tx.send(PreloadMsg::Thumb(path.clone(), meta, preview));
-    }
+    let thumb_tx = tx.clone();
+    let thumb_path = path.clone();
+    std::thread::spawn(move || {
+        if let Some(preview) = previews.get(&thumb_path, Some(&meta)) {
+            let _ = thumb_tx.send(PreloadMsg::Thumb(thumb_path, meta, preview));
+        }
+    });
 
     let (need_px, tier) = need.resolve(&meta, Rotation::None);
     let result = decode::load_preview(&path, &meta, tier, Rotation::None).map(|preview| {
@@ -687,7 +697,7 @@ impl Spike {
         .detach();
     }
 
-    /// 连续翻页未命中时先上低清占位（EXIF 内嵌缩略图）
+    /// 连续翻页未命中时先上低清占位（统一缩略图；取不到再 WIC 1/8 兜底）
     ///
     /// 单后台任务、只保留最新目标（latest-wins）：预览跟不上滚动时自动跳过中间页，
     /// 不堆积任务。结果只在仍是当前导航时上屏，最终全清解码会替换它。
@@ -700,6 +710,7 @@ impl Spike {
             return;
         }
         self.preview_busy = true;
+        let previews = Arc::clone(&self.previews);
         cx.spawn(async move |this, cx| {
             loop {
                 let next = this
@@ -717,21 +728,24 @@ impl Spike {
                 };
                 let started = Instant::now();
                 let target = path.clone();
+                let previews = Arc::clone(&previews);
                 let result = cx
                     .background_executor()
                     .spawn(async move {
                         let meta = decode::probe(&target).ok()?;
-                        // 优先 EXIF 内嵌缩略图（几毫秒）；没有就 WIC 1/8 最低档兜底
-                        let preview = decode::thumbnail(&target, &meta, decode::THUMB_SIDE)
-                            .or_else(|| {
-                                decode::load_preview(
-                                    &target,
-                                    &meta,
-                                    decode::Tier(8),
-                                    decode::Rotation::None,
-                                )
-                                .ok()
-                            })?;
+                        // 统一缩略图（EXIF → Shell）；都取不到再用 WIC 1/8 兜底
+                        let preview = previews.get(&target, Some(&meta)).or_else(|| {
+                            decode::load_preview(
+                                &target,
+                                &meta,
+                                decode::Tier(8),
+                                decode::Rotation::None,
+                            )
+                            .ok()
+                            .map(|preview| {
+                                Arc::new(thumb::Thumb::from_preview(preview, thumb::Source::Decode))
+                            })
+                        })?;
                         Some((meta, preview))
                     })
                     .await;
@@ -1060,20 +1074,23 @@ impl Spike {
         &mut self,
         path: PathBuf,
         meta: ImageMeta,
-        preview: Preview,
+        thumb: Arc<thumb::Thumb>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.image.is_none() {
             crate::perf_event!(
                 "placeholder",
-                "{} {}x{}",
+                "{} {}x{} {}",
                 folder::file_name(&path),
-                preview.width(),
-                preview.height()
+                thumb.width(),
+                thumb.height(),
+                thumb.source.as_str()
             );
         }
-        let texture = viewer::texture(preview);
+        let texture = Arc::new(RenderImage::new(vec![image::Frame::new(
+            thumb.image.clone(),
+        )]));
         self.present_with(
             path,
             meta,

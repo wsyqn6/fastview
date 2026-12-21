@@ -3,8 +3,9 @@
 //! 材质、暗色模式与边框都走 DWM：gpui 只暴露 Mica / MicaAlt，亚克力（系统瞬态背景）
 //! 需要自己设 `DWMWA_SYSTEMBACKDROP_TYPE`。
 //!
-//! 这里**不拦截重绘**：gpui-windows 在拖动时每帧 present 才能让 DComp
-//! 内容跟住窗口位置。只在拖动/缩放期间临时关掉后台模糊，避免每帧重采样背景。
+//! 这里**不拦截重绘**：gpui_platform_windows 在拖动时每帧 present 才能让 DComp
+//! 内容跟住窗口位置。官方 0.3.0 仍未处理材质拖动降级，所以这里只在拖动/缩放
+//! 期间临时换成低开销模糊并关掉系统材质，避免每帧重采样背景。
 
 use core::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};

@@ -24,7 +24,7 @@
 
 ### 🚀 Overview
 
-FastView is a minimalist image viewer built with Rust and gpui-unofficial. On Windows it uses WIC DCT scaling for a fast first frame, then fills in detail on demand, with a self-drawn titlebar and native backdrop materials.
+FastView is a minimalist image viewer built with Rust and gpui. On Windows it uses WIC DCT scaling for a fast first frame, then fills in detail on demand, with a self-drawn titlebar and native backdrop materials.
 
 **Platform: Windows 10/11 only.** WIC, shell thumbnails, single-instance and native materials have no cross-platform fallback, so no Linux/macOS builds are provided.
 
@@ -61,9 +61,26 @@ cargo build --release
 .\target\release\fastview.exe
 ```
 
-#### Pre-built Binaries
+#### Installer (Recommended)
 
-Download the latest release from the [Releases page](https://github.com/wsyqn6/fastview/releases).
+Download `FastView-Setup-<version>-x64.exe` from the [Releases page](https://github.com/wsyqn6/fastview/releases) and run it.
+
+- Per-user install to `%LOCALAPPDATA%\Programs\FastView` (no administrator rights)
+- Start Menu shortcut; optional desktop shortcut
+- Registers FastView in "Open with" and Windows "Default apps" (the default itself is still confirmed by you in Settings; Windows 11 blocks silent takeover)
+- Uninstalling from Settings → Apps removes every file association it wrote
+
+#### winget
+
+```bash
+winget install wsyqn6.FastView
+```
+
+#### Portable ZIP
+
+Download `fastview-windows-x86_64.zip`, extract anywhere and run `fastview.exe`. Nothing is installed; on first launch it registers itself under the current user as an "Open with" candidate and in "Default apps".
+
+> Releases are currently **not code-signed**, so Windows SmartScreen may show "Unknown publisher" on first run. Click "More info → Run anyway"; verify downloads against `SHA256SUMS.txt`. Installing via winget avoids the browser download mark.
 
 ### ⌨️ Keyboard Shortcuts
 
@@ -86,7 +103,7 @@ Download the latest release from the [Releases page](https://github.com/wsyqn6/f
 
 ### 🏗️ Tech Stack
 
-- **GUI**: gpui-unofficial 1.30.2 with Windows DirectComposition
+- **GUI**: gpui 0.3.0 with Windows DirectComposition
 - **Decode**: WIC DCT scaling + image 0.25 fallback
 - **EXIF**: kamadak-exif
 - **Thumbnails**: Windows shell image factory
@@ -125,7 +142,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ### 🙏 Acknowledgments
 
-- [gpui-unofficial](https://crates.io/crates/gpui-unofficial) - GPU-accelerated UI framework
+- [gpui](https://github.com/zed-industries/gpui) - GPU-accelerated UI framework
 - [image-rs](https://github.com/image-rs/image) - Image decoding fallback
 - Windows WIC / shell - Fast scaled decode and cached thumbnails
 
@@ -137,7 +154,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ### 🚀 项目简介
 
-FastView 是一款极简图片查看器，基于 Rust 与 gpui-unofficial。Windows 上用 WIC DCT 缩放先出首帧，再按需补清晰，配合自绘标题栏与系统材质。
+FastView 是一款极简图片查看器，基于 Rust 与 gpui。Windows 上用 WIC DCT 缩放先出首帧，再按需补清晰，配合自绘标题栏与系统材质。
 
 **平台：仅 Windows 10/11。** WIC、系统缩略图、单实例与系统材质没有跨平台替代实现，暂不提供 Linux/macOS 版本。
 
@@ -174,9 +191,26 @@ cargo build --release
 .\target\release\fastview.exe
 ```
 
-#### 预编译版本
+#### 安装版（推荐）
 
-从 [Releases 页面](https://github.com/wsyqn6/fastview/releases) 下载最新版本。
+从 [Releases 页面](https://github.com/wsyqn6/fastview/releases) 下载 `FastView-Setup-<version>-x64.exe` 并运行。
+
+- 按当前用户安装到 `%LOCALAPPDATA%\Programs\FastView`，无需管理员权限
+- 创建开始菜单快捷方式，可选桌面快捷方式
+- 登记到「打开方式」与 Windows「默认应用」（默认程序仍需你在系统设置里确认，Win11 不允许静默接管）
+- 从「设置 → 应用」卸载时会清理它写入的全部文件关联
+
+#### winget
+
+```bash
+winget install wsyqn6.FastView
+```
+
+#### 便携版 ZIP
+
+下载 `fastview-windows-x86_64.zip`，解压到任意目录运行 `fastview.exe`。不写安装目录；首次启动由程序自行登记到当前用户的「打开方式」与「默认应用」。
+
+> 当前版本**未签名**，首次运行可能触发 SmartScreen「未知发布者」提示，点「更多信息 → 仍要运行」即可；可用 `SHA256SUMS.txt` 校验下载。用 winget 安装不经过浏览器下载标记。
 
 ### ⌨️ 快捷键
 
@@ -199,7 +233,7 @@ cargo build --release
 
 ### 🏗️ 技术栈
 
-- **GUI**：gpui-unofficial 1.30.2 + Windows DirectComposition
+- **GUI**：gpui 0.3.0 + Windows DirectComposition
 - **解码**：WIC DCT 缩放 + image 0.25 兜底
 - **EXIF**：kamadak-exif
 - **缩略图**：Windows shell 缩略图缓存
@@ -238,7 +272,7 @@ src/
 
 ### 🙏 致谢
 
-- [gpui-unofficial](https://crates.io/crates/gpui-unofficial) - GPU 加速 UI 框架
+- [gpui](https://github.com/zed-industries/gpui) - GPU 加速 UI 框架
 - [image-rs](https://github.com/image-rs/image) - 解码兜底
 - Windows WIC / shell - 快速缩放解码与缩略图缓存
 

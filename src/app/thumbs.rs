@@ -11,10 +11,8 @@ use gpui::{
 
 use super::Spike;
 use super::theme::{THUMB_BAR_HEIGHT, THUMB_SIZE};
-use crate::{folder, shell};
+use crate::folder;
 
-/// 向系统要的缩略图长边（留 HiDPI 余量，实际尺寸由 shell 决定）
-const THUMB_EDGE: u32 = 160;
 /// 单个目录最多加载多少张缩略图
 const MAX_THUMBS: usize = 512;
 /// 统一高度（逻辑像素），宽度按原图比例
@@ -93,6 +91,7 @@ impl Spike {
             return;
         };
         self.thumb_loading = true;
+        let previews = Arc::clone(&self.previews);
 
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
@@ -101,13 +100,13 @@ impl Spike {
             // 区间由 render 每帧更新，加载期间滚动也能跟上
             while let Some(path) = next {
                 let task = path.clone();
-                let thumb = cx
+                let previews = Arc::clone(&previews);
+                let buffer = cx
                     .background_executor()
-                    .spawn(async move { shell::thumbnail(&task, THUMB_EDGE) })
+                    .spawn(
+                        async move { previews.get(&task, None).map(|thumb| thumb.image.clone()) },
+                    )
                     .await;
-                let buffer = thumb.ok().and_then(|thumb| {
-                    image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.bgra)
-                });
 
                 let keep_going = this
                     .update(cx, |this, cx| {

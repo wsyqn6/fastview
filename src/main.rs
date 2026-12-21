@@ -34,10 +34,16 @@ mod single_instance;
 #[cfg(test)]
 mod test_util;
 mod text;
+mod thumb;
 mod viewer;
 #[cfg(windows)]
 mod win;
 
 fn main() {
+    // 安装器 / 卸载器使用的关联命令行：不建窗、不走单实例
+    #[cfg(windows)]
+    if let Some(code) = assoc::handle_cli() {
+        std::process::exit(code);
+    }
     app::run();
 }

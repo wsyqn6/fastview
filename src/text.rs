@@ -74,6 +74,9 @@ strings! {
     Borderless => "无边框模式", "Borderless";
     AutoWindowSize => "打开时窗口跟随图片", "Resize window to image on open";
     Done => "完成", "Done";
+    DefaultApp => "默认应用", "Default App";
+    SetDefault => "设为默认", "Set as Default";
+    DefaultAppHint => "未登记文件关联：重新安装时勾选，或把文件拖入窗口", "Not registered: reinstall with the option checked, or drag files in";
 
     Loading => "加载中…", "Loading…";
     DropOrOpen => "拖入图片、文件夹或 zip，或按 Ctrl+O 打开", "Drop images, a folder or a zip, or press Ctrl+O";

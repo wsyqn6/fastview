@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-21
+
+### Added
+- 统一缩略图缓存（EXIF 内嵌图 → 系统缩略图，单飞、按字节 LRU、指纹失效）：启动占位、缩略图条与连续翻页共用
+- Windows 安装器（Inno Setup，per-user 装到 `%LOCALAPPDATA%\Programs\FastView`）：开始菜单/可选桌面快捷方式、
+  「应用和功能」卸载项；安装时可选登记文件关联与默认应用能力，卸载时清理全部写入的键
+- 文件关联登记升级：除「打开方式」候选外，同时写入 `Capabilities` / `RegisteredApplications`，
+  使 FastView 出现在 Windows「默认应用」列表
+- 设置面板新增「默认应用」：已登记时显示「设为默认」按钮，跳转系统默认应用设置（Win11 不允许静默接管）
+- 安装版与便携版分工：安装目录存在 `fastview.installed` 时应用不再自行写注册表，由安装器/卸载器全权负责；
+  便携版首次启动仍自行登记
+- 新增 `--register-assoc` / `--unregister-assoc` 命令行供安装器与卸载器复用同一套注册表逻辑
+- Release 新增 `FastView-Setup-<version>-x64.exe`、`SHA256SUMS.txt` 与 winget 清单（`wsyqn6.FastView`），
+  配置 `WINGET_TOKEN` 时自动提交 winget-pkgs PR；保留便携 zip
+
+### Changed
+- 升级官方 `gpui` / `gpui_platform` 0.3.0，保留拖动期间材质降级
+
 ## [0.6.0] - 2026-12-17
 
 ### Added

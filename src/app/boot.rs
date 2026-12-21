@@ -64,6 +64,7 @@ pub fn run() {
     // 首图解码从进程一开始就在独立线程跑，完整覆盖 gpui 的字体枚举、D3D 初始化与建窗；
     // 放在 application() 之后会让 40~70 ms 的解码落到首帧之后，白等一次。
     let (preload_tx, preload_rx) = std::sync::mpsc::channel::<super::load::PreloadMsg>();
+    let previews = std::sync::Arc::new(crate::thumb::ThumbCache::new(crate::thumb::CACHE_BUDGET));
     let preload_spec = initial_path.clone().filter(|path| {
         matches!(
             crate::folder::input_kind(path),
@@ -74,6 +75,7 @@ pub fn run() {
         let tx = preload_tx;
         let path = path.clone();
         let need = speculative_need();
+        let previews = std::sync::Arc::clone(&previews);
         crate::perf_log!(
             "preload-start",
             started_at.elapsed(),
@@ -81,7 +83,7 @@ pub fn run() {
             "{}",
             path.display()
         );
-        std::thread::spawn(move || super::load::preload_task(path, need, tx));
+        std::thread::spawn(move || super::load::preload_task(path, need, tx, previews));
     }
 
     // application() 构造 gpui 平台（WindowsPlatform / DirectWrite），
@@ -150,7 +152,7 @@ pub fn run() {
             }
             let after_native = Instant::now();
 
-            let view = cx.new(|cx| Spike::new(hwnd, started_at, settings, cx));
+            let view = cx.new(|cx| Spike::new(hwnd, started_at, settings, previews, cx));
             let after_view = Instant::now();
             crate::perf_log!(
                 "boot",
@@ -218,7 +220,7 @@ pub fn run() {
 
             view
         })
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
 
         cx.activate(true);
     });

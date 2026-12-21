@@ -39,18 +39,79 @@ jobs:
         run: |
           $VERSION = $env:GITHUB_REF_NAME -replace '^v', ''
           (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$VERSION`"" | Set-Content Cargo.toml
+          # Inno VersionInfoVersion 只接受数字四段（x.y.z.w），预发布后缀截掉
+          $NUMERIC = ($VERSION -split '-')[0]
+          $PARTS = @($NUMERIC.Split('.') | Where-Object { $_ -ne '' })
+          while ($PARTS.Count -lt 4) { $PARTS += '0' }
+          $NUMERIC = ($PARTS[0..3] -join '.')
+          "FASTVIEW_VERSION=$VERSION" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "FASTVIEW_VERSION_NUMERIC=$NUMERIC" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build release
         run: cargo build --release
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ISCC = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          $CHINESE = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\Languages\ChineseSimplified.isl"
+          if (-not (Test-Path -LiteralPath $ISCC) -or -not (Test-Path -LiteralPath $CHINESE)) {
+            # 官方简体中文翻译随 Inno Setup 6.5.0+ 分发；runner 版本过旧时补装 6.7.4
+            Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe" -OutFile innosetup.exe
+            Start-Process .\innosetup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          }
+          & $ISCC "/DMyVersion=$env:FASTVIEW_VERSION" "/DMyVersionNumeric=$env:FASTVIEW_VERSION_NUMERIC" "installer\FastView.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create package
         shell: pwsh
         run: Compress-Archive -Path "target\release\fastview.exe" -DestinationPath "target\release\fastview-windows-x86_64.zip"
 
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          $SETUP = "target\release\FastView-Setup-$env:FASTVIEW_VERSION-x64.exe"
+          $ZIP = "target\release\fastview-windows-x86_64.zip"
+          $LINES = foreach ($FILE in @($SETUP, $ZIP)) {
+            $HASH = (Get-FileHash -LiteralPath $FILE -Algorithm SHA256).Hash.ToLowerInvariant()
+            "{0}  {1}" -f $HASH, (Split-Path -Leaf $FILE)
+          }
+          [System.IO.File]::WriteAllLines("target\release\SHA256SUMS.txt", $LINES, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Generate winget manifests
+        shell: pwsh
+        run: |
+          .\winget\generate.ps1 -Version $env:FASTVIEW_VERSION -InstallerPath "target\release\FastView-Setup-$env:FASTVIEW_VERSION-x64.exe" -OutputDir "target\winget"
+
+      - name: Upload winget manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests
+          path: target/winget/*.yaml
+
       - name: Create Release
         uses: softprops/action-gh-release@v3.0.6
         with:
-          files: target/release/fastview-windows-x86_64.zip
+          files: |
+            target/release/FastView-Setup-*-x64.exe
+            target/release/fastview-windows-x86_64.zip
+            target/release/SHA256SUMS.txt
           draft: false
           prerelease: false
           generate_release_notes: true
+
+      # 配置 WINGET_TOKEN（具有 public_repo 权限的 PAT）后自动向 microsoft/winget-pkgs 提 PR；
+      # 未配置时跳过，可下载上面的 winget-manifests artifact 手动提交。
+      - name: Submit winget PR
+        shell: pwsh
+        continue-on-error: true
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_TOKEN) {
+            Write-Host "WINGET_TOKEN not configured; skip winget PR submission"
+            exit 0
+          }
+          Invoke-WebRequest "https://aka.ms/wingetcreate/latest" -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit target\winget -t $env:WINGET_TOKEN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

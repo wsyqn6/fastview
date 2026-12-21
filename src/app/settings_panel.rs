@@ -284,6 +284,12 @@ impl Spike {
                 &palette,
             )
             .into_any_element(),
+            settings_row(
+                t.t(TextKey::DefaultApp),
+                association_control(t, &palette, cx),
+                &palette,
+            )
+            .into_any_element(),
             self.toggle_section(t, palette, cx).into_any_element(),
         ]
     }
@@ -334,6 +340,51 @@ impl Spike {
                 |this, cx| this.toggle_auto_window_size(cx),
                 cx,
             ))
+    }
+}
+
+/// 「默认应用」控件：已登记显示「设为默认」按钮（跳系统设置），否则提示用打开方式
+fn association_control(t: Text, palette: &Palette, cx: &mut Context<Spike>) -> AnyElement {
+    if !default_app_ready() {
+        return div()
+            .max_w(px(250.0))
+            .text_size(px(11.0))
+            .text_color(palette.text_muted)
+            .child(t.t(TextKey::DefaultAppHint))
+            .into_any_element();
+    }
+    div()
+        .id("settings-default-app")
+        .h(px(28.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .rounded(px(RADIUS_ITEM + 2.0))
+        .bg(palette.accent)
+        .text_size(px(12.0))
+        .text_color(palette.on_accent)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.9))
+        .on_click(cx.listener(|_, _, _, _| open_default_app_settings()))
+        .child(t.t(TextKey::SetDefault))
+        .into_any_element()
+}
+
+fn default_app_ready() -> bool {
+    #[cfg(windows)]
+    {
+        crate::assoc::registered()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn open_default_app_settings() {
+    #[cfg(windows)]
+    {
+        let _ = crate::assoc::open_default_apps_settings();
     }
 }
 

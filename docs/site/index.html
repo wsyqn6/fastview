@@ -418,6 +418,29 @@
             transform: scale(1.05);
         }
 
+        .download-btn.secondary {
+            margin-top: 1rem;
+            background: transparent;
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+        }
+
+        .download-btn.secondary:hover {
+            border-color: var(--neon-cyan);
+            box-shadow: 0 0 24px rgba(0, 212, 255, 0.25);
+        }
+
+        .download-note {
+            margin-top: 1.5rem;
+            color: var(--text-secondary);
+            font-size: 0.85rem;
+            line-height: 1.6;
+        }
+
+        .download-note code {
+            color: var(--neon-cyan);
+        }
+
         /* Quick Start */
         .quick-start {
             background: var(--bg-secondary);
@@ -713,8 +736,10 @@
             <div class="download-card fade-in">
                 <div class="platform-icon">🪟</div>
                 <h3 class="platform-name">Windows</h3>
-                <p class="platform-info" data-en="v0.4.0 • x86_64<br>Windows 10/11" data-zh="v0.4.0 • x86_64<br>Windows 10/11">v0.4.0 • x86_64<br>Windows 10/11</p>
-                <a href="https://github.com/wsyqn6/fastview/releases/latest" target="_blank" class="download-btn" data-en="Download for Windows" data-zh="Windows 版下载">Download for Windows</a>
+                <p class="platform-info" data-en="x86_64 • Windows 10/11" data-zh="x86_64 • Windows 10/11">x86_64 • Windows 10/11</p>
+                <a href="https://github.com/wsyqn6/fastview/releases/latest" target="_blank" class="download-btn" data-en="Download Installer (Recommended)" data-zh="下载安装版（推荐）">Download Installer (Recommended)</a>
+                <a href="https://github.com/wsyqn6/fastview/releases/latest" target="_blank" class="download-btn secondary" data-en="Download Portable ZIP" data-zh="下载便携版 ZIP">Download Portable ZIP</a>
+                <p class="download-note" data-en="Installer adds Start Menu shortcuts and registers FastView in &quot;Open with&quot; and &quot;Default apps&quot;. Portable ZIP needs no install and registers associations on first launch.<br>Or <code>winget install wsyqn6.FastView</code>. Builds are currently unsigned: if SmartScreen warns, choose &quot;More info → Run anyway&quot; and verify against SHA256SUMS.txt." data-zh="安装版创建开始菜单快捷方式，并登记到「打开方式」与「默认应用」；便携版 ZIP 免安装，首次启动自行登记文件关联。<br>也可 <code>winget install wsyqn6.FastView</code>。当前构建未签名：SmartScreen 提示时点「更多信息 → 仍要运行」，并用 SHA256SUMS.txt 校验。">Installer adds Start Menu shortcuts and registers FastView in &quot;Open with&quot; and &quot;Default apps&quot;. Portable ZIP needs no install and registers associations on first launch.<br>Or <code>winget install wsyqn6.FastView</code>. Builds are currently unsigned: if SmartScreen warns, choose &quot;More info → Run anyway&quot; and verify against SHA256SUMS.txt.</p>
             </div>
         </div>
     </section>

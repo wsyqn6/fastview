@@ -58,10 +58,26 @@ git push origin v0.4.0
 
 构建与发布在同一个 job 内完成（不经过 artifact 中转），约 6~7 分钟：
 
-1. 用 tag 名（去掉前缀 `v`）覆写 `Cargo.toml` 的 `version`
+1. 用 tag 名（去掉前缀 `v`）覆写 `Cargo.toml` 的 `version`，并写入 `FASTVIEW_VERSION` / 四段数字版本
 2. `cargo build --release`
-3. 打包 `fastview-windows-x86_64.zip`（仅含 `fastview.exe`）
-4. 创建 GitHub Release，并自动生成发布说明
+3. 用 Inno Setup 编译 `installer\FastView.iss`，产出 `FastView-Setup-<version>-x64.exe`（per-user 安装器；runner 缺少 Inno 6.5+ 或官方简体中文翻译时自动补装 6.7.4）
+4. 打包 `fastview-windows-x86_64.zip`（仅含 `fastview.exe`）
+5. 生成 `SHA256SUMS.txt`
+6. 运行 `winget\generate.ps1` 生成 4 个 winget 清单并上传为 `winget-manifests` artifact
+7. 创建 GitHub Release（安装器、便携 zip、校验和），并自动生成发布说明
+8. 若仓库配置了 `WINGET_TOKEN`（带 `public_repo` 的 PAT），用 wingetcreate 自动向 `microsoft/winget-pkgs` 提交 PR；未配置则跳过
+
+### winget 首次提交
+
+首次发布 winget 包需手动提交一次（之后可由 `WINGET_TOKEN` 自动更新）：
+
+```powershell
+# 安装 wingetcreate 后，用 release 产物生成清单
+pwsh winget/generate.ps1 -Version 0.7.0 -InstallerPath target/release/FastView-Setup-0.7.0-x64.exe
+wingetcreate submit target/winget
+```
+
+包标识为 `wsyqn6.FastView`，清单目录 `manifests/w/wsyqn6/FastView/<version>/`。
 
 ---
 
