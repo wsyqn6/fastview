@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-22
+
+### Added
+- 打印当前图片：`文件 → 打印` 或 `Ctrl+P`，系统打印对话框等比居中输出，复用当前上屏纹理（含 EXIF 与用户旋转）
+- 更新检测与提示：WinHTTP 请求 GitHub 最新 release，启动时延迟检查并 24 小时节流；
+  发现新版本时在「帮助」菜单旁提示，`帮助 → 获取更新` 可查看结果并跳转发布页下载；
+  设置面板新增「启动时检查更新」开关
+
 ## [0.7.0] - 2026-12-21
 
 ### Added
