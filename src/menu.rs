@@ -12,6 +12,7 @@ use crate::text::TextKey;
 pub enum Cmd {
     // 文件
     Open,
+    Print,
     Exit,
     // 查看
     Fit,
@@ -61,6 +62,12 @@ pub const MENUS: &[MenuSpec] = &[
                 shortcut: "Ctrl+O",
                 mnemonic: 'O',
                 cmd: Cmd::Open,
+            },
+            Command {
+                label: TextKey::Print,
+                shortcut: "Ctrl+P",
+                mnemonic: 'P',
+                cmd: Cmd::Print,
             },
             Separator,
             Command {

@@ -313,6 +313,31 @@ impl Spike {
         Text::new(self.settings.language)
     }
 
+    /// 打印当前上屏图片：直接复用纹理像素，不额外解码
+    pub(super) fn print_current_image(&self) {
+        #[cfg(windows)]
+        {
+            let Some(image) = &self.image else {
+                return;
+            };
+            let size = image.image.size(0);
+            let (width, height) = (size.width.0.max(0) as u32, size.height.0.max(0) as u32);
+            let Some(pixels) = image.image.as_bytes(0) else {
+                return;
+            };
+            let result = crate::print::print_image(
+                pixels.to_vec(),
+                width,
+                height,
+                &image.file_name(),
+                self.hwnd,
+            );
+            if let Err(err) = result {
+                crate::spike_log!("[SPIKE] print: {err}");
+            }
+        }
+    }
+
     /// 全屏 / 无边框时隐藏标题栏 / 菜单 / 状态栏，内容区占满窗口
     pub(super) fn chrome_hidden(&self, window: &Window) -> bool {
         window.is_fullscreen() || self.hide_chrome

@@ -28,6 +28,8 @@ mod menu;
 mod metadata;
 mod perf;
 #[cfg(windows)]
+mod print;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod single_instance;

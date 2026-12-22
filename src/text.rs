@@ -36,6 +36,7 @@ macro_rules! strings {
 strings! {
     File => "文件", "File";
     Open => "打开文件", "Open Image";
+    Print => "打印", "Print";
     Exit => "退出", "Exit";
     View => "查看", "View";
     Fit => "适应窗口", "Fit to Window";
@@ -95,6 +96,7 @@ strings! {
     GroupWindow => "窗口", "Window";
     GroupHelp => "帮助", "Help";
     ActOpen => "打开文件", "Open image";
+    ActPrint => "打印", "Print";
     ActSettings => "设置", "Settings";
     ActFit => "适应窗口", "Fit to window";
     ActOriginal => "原始大小", "Actual size";

@@ -26,6 +26,7 @@ const LEFT: &[(TextKey, &[(TextKey, KeyLabel)])] = &[
         TextKey::GroupFile,
         &[
             (TextKey::ActOpen, KeyLabel::Raw("Ctrl+O")),
+            (TextKey::ActPrint, KeyLabel::Raw("Ctrl+P")),
             (TextKey::ActSettings, KeyLabel::Raw("Ctrl+,")),
         ],
     ),

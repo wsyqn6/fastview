@@ -175,6 +175,10 @@ impl Spike {
             self.open_file(cx);
             return true;
         }
+        if modifiers.control && !modifiers.alt && key.eq_ignore_ascii_case("p") {
+            self.print_current_image();
+            return true;
+        }
         if plain && (key.eq_ignore_ascii_case("f11") || key.eq_ignore_ascii_case("f")) {
             self.toggle_fullscreen(window, cx);
             return true;
@@ -274,6 +278,10 @@ impl Spike {
             Cmd::Open => {
                 self.open_file(cx);
                 cx.notify();
+                return;
+            }
+            Cmd::Print => {
+                self.print_current_image();
                 return;
             }
             Cmd::Fullscreen => self.toggle_fullscreen(window, cx),
