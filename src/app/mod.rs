@@ -50,7 +50,7 @@ use self::theme::{Palette, THUMB_BAR_HEIGHT, TITLEBAR_HEIGHT};
 use crate::text::{Text, TextKey};
 #[cfg(windows)]
 use crate::win;
-use crate::{archive, cache, decode, folder, metadata, thumb, viewer};
+use crate::{archive, cache, decode, folder, metadata, thumb, update, viewer};
 
 pub use boot::run;
 
@@ -163,6 +163,9 @@ pub struct Spike {
     help_open: bool,
     /// 关于 / 检查更新浮层
     info: Option<info_panel::InfoKind>,
+    /// 更新检测结果与任务代数（丢弃过期结果）
+    update_state: update::State,
+    update_check_seq: u64,
     /// 照片信息浮层与按路径缓存
     photo_info: Option<photo_info_panel::PhotoInfoState>,
     photo_info_cache: HashMap<PathBuf, metadata::CachedPhotoInfo>,
@@ -228,7 +231,7 @@ impl Spike {
             )
         });
 
-        Self {
+        let mut this = Self {
             hwnd,
             started_at,
             first_frame_logged: false,
@@ -284,6 +287,8 @@ impl Spike {
             settings_open: false,
             help_open: false,
             info: None,
+            update_state: update::State::default(),
+            update_check_seq: 0,
             photo_info: None,
             photo_info_cache: HashMap::new(),
             photo_info_order: VecDeque::new(),
@@ -305,12 +310,19 @@ impl Spike {
             dir_watcher: None,
             watch_dir: None,
             watch_gen: 0,
-        }
+        };
+        this.schedule_auto_update_check(cx);
+        this
     }
 
     /// 当前界面文案表
     pub(super) fn text(&self) -> Text {
         Text::new(self.settings.language)
+    }
+
+    /// 是否已检测到新版本（标题栏帮助菜单上显示提示点）
+    pub(super) fn update_available(&self) -> bool {
+        self.update_state.is_available()
     }
 
     /// 打印当前上屏图片：直接复用纹理像素，不额外解码

@@ -74,6 +74,7 @@ strings! {
     StatusPinned => "状态栏常显", "Keep Status Bar";
     Borderless => "无边框模式", "Borderless";
     AutoWindowSize => "打开时窗口跟随图片", "Resize window to image on open";
+    AutoCheckUpdate => "启动时检查更新", "Check for updates on startup";
     Done => "完成", "Done";
     DefaultApp => "默认应用", "Default App";
     SetDefault => "设为默认", "Set as Default";
@@ -125,6 +126,12 @@ strings! {
     AboutVersion => "版本", "Version";
     AboutStage => "Rust + GPUI 实验版本", "Rust + GPUI experimental build";
     AboutFeatures => "分级解码 · 本地缓存 · 拖拽打开", "Tiered decoding · local cache · drag & drop";
+    UpdateChecking => "正在检查更新…", "Checking for updates…";
+    UpdateUpToDate => "已是最新版本", "You're up to date";
+    UpdateAvailable => "发现新版本", "New version available";
+    UpdateFailed => "检查更新失败，请稍后重试", "Could not check for updates";
+    UpdateDownload => "前往下载", "Download";
+    UpdateRetry => "重试", "Retry";
 
     GroupImage => "图像", "Image";
     GroupCamera => "相机", "Camera";

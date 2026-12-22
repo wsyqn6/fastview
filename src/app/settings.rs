@@ -90,6 +90,11 @@ fn default_auto_window_size() -> bool {
     true
 }
 
+/// 默认启动时检查更新
+fn default_check_updates() -> bool {
+    true
+}
+
 /// 配置
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -111,6 +116,11 @@ pub struct Settings {
     pub hide_chrome: bool,
     #[serde(default = "default_auto_window_size")]
     pub auto_window_size: bool,
+    #[serde(default = "default_check_updates")]
+    pub check_updates: bool,
+    /// 上次自动检查更新的 Unix 秒数（节流用，不参与 UI）
+    #[serde(default)]
+    pub last_update_check: u64,
 }
 
 impl Default for Settings {
@@ -125,6 +135,8 @@ impl Default for Settings {
             status_pinned: false,
             hide_chrome: false,
             auto_window_size: default_auto_window_size(),
+            check_updates: default_check_updates(),
+            last_update_check: 0,
         }
     }
 }
@@ -217,5 +229,7 @@ mod tests {
     fn legacy_settings_without_wheel_default_to_page() {
         let settings: Settings = serde_json::from_str("{}").expect("parse defaults");
         assert_eq!(settings.wheel, WheelAction::Page);
+        assert!(settings.check_updates);
+        assert_eq!(settings.last_update_check, 0);
     }
 }

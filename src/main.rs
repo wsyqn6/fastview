@@ -37,6 +37,7 @@ mod single_instance;
 mod test_util;
 mod text;
 mod thumb;
+mod update;
 mod viewer;
 #[cfg(windows)]
 mod win;

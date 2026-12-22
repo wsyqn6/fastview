@@ -529,9 +529,6 @@ fn resume_backdrop(hwnd: HWND) {
     }
 }
 
-/// 发布页地址：当前不自动下载，只把用户送到 GitHub 发布页
-pub const RELEASES_URL: &str = "https://github.com/wsyqn6/fastview/releases/latest";
-
 /// 用系统浏览器打开 URL；失败只记日志，不影响查看器
 pub fn open_url(url: &str) {
     let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();

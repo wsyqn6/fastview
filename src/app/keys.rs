@@ -311,10 +311,7 @@ impl Spike {
                 return;
             }
             Cmd::CheckUpdate => {
-                #[cfg(windows)]
-                crate::win::open_url(crate::win::RELEASES_URL);
-                #[cfg(not(windows))]
-                crate::spike_log!("[SPIKE] releases: {}", crate::win::RELEASES_URL);
+                self.start_update_check(cx, true);
                 return;
             }
         }

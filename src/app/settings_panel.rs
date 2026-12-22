@@ -340,6 +340,20 @@ impl Spike {
                 |this, cx| this.toggle_auto_window_size(cx),
                 cx,
             ))
+            .child(toggle_row(
+                t.t(TextKey::AutoCheckUpdate),
+                self.settings.check_updates,
+                "settings-auto-update",
+                &palette,
+                |this, cx| this.toggle_auto_update(cx),
+                cx,
+            ))
+    }
+
+    fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        self.settings.check_updates = !self.settings.check_updates;
+        self.settings.save();
+        cx.notify();
     }
 }
 

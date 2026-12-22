@@ -6,6 +6,7 @@ use super::Spike;
 use super::theme::{Palette, TITLEBAR_HEIGHT, WINDOW_BUTTON_WIDTH};
 use super::widgets::{Icon, app_logo, mnemonic_label, window_button};
 use crate::menu;
+use crate::text::TextKey;
 
 impl Spike {
     pub(super) fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -134,7 +135,21 @@ impl Spike {
                         spec.mnemonic,
                         palette.text,
                         mnemonics,
-                    )),
+                    ))
+                    // 检测到新版本时在「帮助」旁显示提示点
+                    .when(
+                        spec.title == TextKey::Help && self.update_available(),
+                        |this| {
+                            this.child(
+                                div()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .ml(px(4.0))
+                                    .rounded_full()
+                                    .bg(palette.accent),
+                            )
+                        },
+                    ),
             );
         }
         menus.on_children_prepainted({
