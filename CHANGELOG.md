@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-28
+
+### Fixed
+- Release 版静态链接 MSVC 运行库，干净 Windows 环境无需另装 VC++ Redistributable，
+  修复 winget 自动安装验证在 `--register-assoc` 阶段因缺少 `VCRUNTIME140.dll` 弹窗超时的问题
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

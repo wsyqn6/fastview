@@ -196,6 +196,7 @@ cargo build --release
 从 [Releases 页面](https://github.com/wsyqn6/fastview/releases) 下载 `FastView-Setup-<version>-x64.exe` 并运行。
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\FastView`，无需管理员权限
+- 已静态链接 MSVC 运行库，无需额外安装 VC++ Redistributable
 - 创建开始菜单快捷方式，可选桌面快捷方式
 - 登记到「打开方式」与 Windows「默认应用」（默认程序仍需你在系统设置里确认，Win11 不允许静默接管）
 - 从「设置 → 应用」卸载时会清理它写入的全部文件关联
